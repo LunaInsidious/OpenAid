@@ -23,7 +23,8 @@
 | 支援団体の新規登録（口座の作成・XRP の送付・Trust Line を Worker が実行）、拠出額 0 での参加 | E2E とブラウザ |
 | 個人の寄付: ブラウザで署名した Payment（Memo は拠出 ID のみ）を台帳で確認して拠出額に加える。二重登録で増えない、Memo なし・宛先違いは拒否 | E2E とブラウザ |
 | 個人の寄付だけで予算を持つ団体の Escrow から、被災者に給付される | E2E |
-| **公開 Testnet**（自前の Mock RLUSD 発行者、通貨コード `MockRLUSD`）で同じシナリオが動く | `make up NETWORK=testnet` → `make test-e2e NETWORK=testnet` で 10 件すべて成功（約 4 分 20 秒）。**公式のテスト RLUSD（`rpcFL7…`）に切り替えた後は未実施** |
+| **公開 Testnet**（自前の Mock RLUSD 発行者、通貨コード `MockRLUSD`）で同じシナリオが動く | `make up NETWORK=testnet` → `make test-e2e NETWORK=testnet` で 10 件すべて成功（約 4 分 20 秒） |
+| **公式のテスト RLUSD（`rpcFL7…`）** で、個人寄付と新規ドナー登録を含む全シナリオが Testnet で動く | 2026-12-09、`make test-e2e NETWORK=testnet`（各ドナー 1 RLUSD、スケール 0.01）で PoC 2 件・シナリオ 10 件すべて成功（約 5 分 20 秒）。接続先は `wss://testnet.xrpl-labs.com`（作業環境のプロキシが `s.altnet` への TLS を切るため） |
 | 公式のテスト RLUSD 発行者 `rpcFL7…` の Escrow 許可（`allowTrustLineLocking` ON） | `verify-token-escrow-permission.ts testnet rpcFL7…` が `tecINSUFFICIENT_FUNDS`（許可チェックは通過）。D-01 |
 | 被害評価の河川信号に気象庁 指定河川洪水予報の実電文を使う | `jma.test.ts`（警戒レベルの読み取り、窓内の最大値、Name と Code の食い違いの拒否） |
 
@@ -61,11 +62,10 @@
 - Indexer、チェックポイント、欠落の補完
 - XRPL との通信切断時の E2E テスト、Worker 再起動時の E2E テスト（設計上は hash で確定判定する作りだが、テストはまだない）
 - Playwright による UI の E2E テスト（今回はブラウザ自動操作で手動確認した）
-- 公式提出要件で欠けているもの（`docs/fit-gap.md`）: デモ動画、前提条件と脅威モデルの説明文書、公式のテスト RLUSD での Testnet 動作確認
+- 公式提出要件で欠けているもの（`docs/fit-gap.md`）: デモ動画
 
 ## 次に改善すべきこと
 締め切りは 12/11 23:59 JST。優先順位は `docs/fit-gap.md` の最後の節に従う。
-1. 公式のテスト RLUSD（`rpcFL7…`）で `make test-e2e NETWORK=testnet` を通す。ドナー口座への RLUSD は tryrlusd.com から手動で送る（D-01）
-2. 災害登録 → プロジェクト作成 → 支援団体の参加の流れを E2E に追加
-3. Worker のクラッシュ・再起動、XRPL 切断の結合テスト
-4. Indexer（account_tx の backfill）と、不整合の自動修復
+1. 災害登録 → プロジェクト作成 → 支援団体の参加の流れを E2E に追加
+2. Worker のクラッシュ・再起動、XRPL 切断の結合テスト
+3. Indexer（account_tx の backfill）と、不整合の自動修復
