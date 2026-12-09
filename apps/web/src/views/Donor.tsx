@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, fmtAmount, usePoll, type AppConfig } from '../api';
 import { duration, ErrorLine, Help, MONEY_HELP, SplitBar, StateBadge, TxHash } from '../components';
+import { SigningRequests } from './SigningRequests';
 
 interface Policy {
   name: string;
@@ -62,11 +63,12 @@ export function DonorView({ config, orgId }: { config: AppConfig; orgId: string 
       <section className="panel">
         <h2>{s.org.name}</h2>
         <p>団体の XRPL 口座を準備しています。数秒で終わります。</p>
-        <p className="muted small">手数料と準備金に使う XRP を送り、{unit} を受け取れるように設定しています。</p>
+        <p className="muted small">手数料と準備金に使う XRP を運営が送ります。そのあと、{unit} を受け取る設定に団体の鍵で署名してください。</p>
         <p className="muted small">
           口座 <code>{s.org.xrpl_address}</code>
         </p>
         <ErrorLine error={summary.error} />
+        <SigningRequests config={config} orgId={orgId} address={s.org.xrpl_address} />
       </section>
     );
   }
@@ -79,6 +81,7 @@ export function DonorView({ config, orgId }: { config: AppConfig; orgId: string 
           </p>
         </section>
       )}
+      {s?.ledger && <SigningRequests config={config} orgId={orgId} address={s.org.xrpl_address} />}
       {s?.ledger && (
         <div className="ledger-check panel">
           <span className={matches ? 'ok' : 'warn'}>

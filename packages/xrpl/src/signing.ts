@@ -4,7 +4,7 @@
  * Browser-safe: no Node imports, so the web app uses the same rules.
  */
 import { Decimal } from 'decimal.js';
-import { decode, encode, verifySignature, type Transaction } from 'xrpl';
+import { decode, deriveAddress, encode, verifySignature, type Client, type SubmittableTransaction, type Transaction, type Wallet } from 'xrpl';
 
 /** Fields the signer adds. Everything else in the signed blob must equal the request exactly. */
 const SIGNER_FIELDS = ['Sequence', 'Fee', 'LastLedgerSequence', 'SigningPubKey', 'TxnSignature', 'Flags', 'NetworkID'] as const;
@@ -26,6 +26,10 @@ export function verifySignedRequest(request: SigningRequestTx, txBlob: string): 
   }
   if (signed.Signers) return { ok: false, reason: 'multi-signed blobs are not accepted' };
   if (!verifySignature(txBlob)) return { ok: false, reason: 'signature invalid' };
+  // verifySignature only checks the blob against its own SigningPubKey: that key must be the account's master key.
+  if (typeof signed.SigningPubKey !== 'string' || deriveAddress(signed.SigningPubKey) !== request.Account) {
+    return { ok: false, reason: `not signed by ${request.Account}'s key` };
+  }
   const expected: Record<string, unknown> = { ...request };
   for (const f of SIGNER_FIELDS) if (signed[f] !== undefined) expected[f] = signed[f];
   if (encode(expected as Transaction) !== encode(signed as Transaction)) return { ok: false, reason: 'signed transaction differs from the request' };
@@ -65,4 +69,50 @@ export function refuseReason(tx: SigningRequestTx, rules: DonorSigningRules): st
     default:
       return `${tx.TransactionType} is never signed automatically`;
   }
+}
+
+export interface PendingRequest {
+  id: string;
+  kind: string;
+  tx: SigningRequestTx;
+}
+
+/**
+ * One pass of a donor's signer: fetch the open requests, sign those the donor's rules allow with the donor's own
+ * key, decline the rest. Used by the signing agent, the donor's browser, and the E2E test alike.
+ */
+export async function signPendingRequests(o: {
+  apiUrl: string;
+  orgId: string;
+  wallet: Wallet;
+  client: Client;
+  rules: DonorSigningRules;
+  /** Organisation login header for listing and declining (the signed blob needs none). */
+  headers: Record<string, string>;
+  log?: (line: string) => void;
+}): Promise<{ signed: number; declined: number }> {
+  const call = async (path: string, init?: RequestInit) => {
+    const res = await fetch(`${o.apiUrl}${path}`, { ...init, headers: { 'content-type': 'application/json', ...o.headers } });
+    const body = await res.json();
+    if (!res.ok) throw new Error(`${path}: ${(body as { error?: string }).error ?? res.status}`);
+    return body;
+  };
+  const requests = (await call(`/api/donors/${o.orgId}/signing-requests`)) as PendingRequest[];
+  let signed = 0;
+  let declined = 0;
+  for (const r of requests) {
+    const reason = refuseReason(r.tx, o.rules);
+    if (reason) {
+      await call(`/api/signing-requests/${r.id}/decline`, { method: 'POST', body: JSON.stringify({ reason }) });
+      o.log?.(`declined ${r.id} ${r.kind}: ${reason}`);
+      declined++;
+      continue;
+    }
+    const filled = await o.client.autofill(r.tx as unknown as SubmittableTransaction);
+    const { tx_blob, hash } = o.wallet.sign(filled);
+    await call(`/api/signing-requests/${r.id}`, { method: 'POST', body: JSON.stringify({ tx_blob }) });
+    o.log?.(`signed ${r.id} ${r.kind} ${hash}`);
+    signed++;
+  }
+  return { signed, declined };
 }

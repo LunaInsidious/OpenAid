@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { api, usePoll, type AppConfig } from './api';
-import { ErrorLine } from './components';
+import { ErrorLine, Help } from './components';
+import { saveDonorKey } from './donorKey';
+import { Wallet } from 'xrpl';
 import { AuditorView } from './views/Auditor';
 import { BeneficiaryView } from './views/Beneficiary';
 import { CoordinatorView } from './views/Coordinator';
@@ -163,13 +165,17 @@ function OrgGate({
 /** Register a new donor organisation. Its XRPL account is created and set up by the platform's worker. */
 function DonorSignUp({ onRegistered }: { onRegistered: (orgId: string) => Promise<void> }) {
   const [name, setName] = useState('');
+  // The donor's key: made in this browser and kept here, or an address whose key the donor keeps elsewhere (D-03).
+  const [ownAddress, setOwnAddress] = useState('');
+  const [useOwn, setUseOwn] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const register = async () => {
     setBusy(true);
     setError(null);
     try {
-      const r = await api<{ id: string }>('/api/donors', { method: 'POST', body: { name } });
+      const address = useOwn ? ownAddress.trim() : saveDonorKey(Wallet.generate().seed!).address;
+      const r = await api<{ id: string }>('/api/donors', { method: 'POST', body: { name, address } });
       await onRegistered(r.id);
     } catch (err) {
       setError((err as Error).message);
@@ -179,13 +185,25 @@ function DonorSignUp({ onRegistered }: { onRegistered: (orgId: string) => Promis
   return (
     <section className="panel login">
       <h2>団体を新しく登録する</h2>
-      <p className="muted small">NGO・企業・基金など、誰でも支援団体として参加できます。登録すると、団体専用の XRPL 口座を作ります。</p>
+      <p className="muted small">NGO・企業・基金など、誰でも支援団体として参加できます。</p>
       <div className="form-row">
         <label>
           団体名
           <input id="donor-signup-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="〇〇基金" />
         </label>
-        <button className="primary big" disabled={!name.trim() || busy} onClick={register}>
+        <label className="inline-form">
+          <input type="checkbox" checked={useOwn} onChange={(e) => setUseOwn(e.target.checked)} /> 手元の口座を使う
+          <Help>
+            使わない場合は、このブラウザで団体の口座の鍵を作り、このブラウザにだけ保存します。手元の口座を使う場合、鍵は団体の署名エージェントやウォレットに置いたままにします。どちらの場合も、運営は鍵を受け取りません。
+          </Help>
+        </label>
+        {useOwn && (
+          <label>
+            口座アドレス
+            <input value={ownAddress} onChange={(e) => setOwnAddress(e.target.value)} placeholder="r…" />
+          </label>
+        )}
+        <button className="primary big" disabled={!name.trim() || (useOwn && !ownAddress.trim()) || busy} onClick={register}>
           {busy ? '登録中…' : '登録してログイン'}
         </button>
       </div>

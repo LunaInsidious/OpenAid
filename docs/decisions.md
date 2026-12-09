@@ -24,10 +24,19 @@
 - 採用しなかった案: JRC 統一河川情報システム（行政向けの業務システムで公開 API なし）、JARTIC・FASTALERT（契約ベースと見られ、締切までに利用できない。いずれもページ内容は未確認）。
 - 見直し: 大雨警報（市町村単位）・土砂災害警戒情報の追加、雨量の実データ化、評価結果のハッシュを XRPL に記録。
 
-## D-03 ドナー鍵管理
-- **判断**: ドナーの鍵はローカル専用のテスト鍵で、bootstrap が生成して `.local/xrpl-state.local.json`（gitignore 済み）に保存する。Worker が自動署名する。
-- 採用しなかった案: ドナーごとの承認 UI、HSM/KMS、マルチシグ。
-- 見直し: 要。本番を想定するならドナー側での署名（またはマルチシグ・Regular Key）が必須。
+## D-03 ドナー鍵管理（2026-12-09 改訂: ドナー自身が署名する）
+- **判断**: 運営（API・Worker）はドナーの鍵を持たない。ドナーの口座から出る取引（`EscrowCreate`、登録時の `TrustSet`）は、Worker が未署名のまま「署名依頼」として `xrpl_jobs` に置く（`awaiting_signature`、`unsigned_tx`）。ドナーは自分の鍵で署名し、署名済みの blob だけを `POST /api/signing-requests/:id` に返す。
+- API は返ってきた blob を次の点で検証してから受け付ける（`verifySignedRequest`）。署名が有効で、署名鍵が依頼の口座のマスターキーであること。署名者が埋める項目（Sequence・Fee・LastLedgerSequence など）以外が依頼と完全に一致すること。手数料が 1000 drops 以下であること。LastLedgerSequence が検証済み台帳から 200 以内であること。受け付けた blob は Worker が送り、以後は運営の取引と同じく hash で確定させる。
+- ドナー側の署名手段は 2 つ。どちらも同じ関数（`signPendingRequests`）とドナー自身のルール（`refuseReason`）を使う。
+  - **署名エージェント**（`pnpm --filter @openaid/api donor-agent`）: ドナーが自分のマシンで動かす。依頼を 1 秒ごとに取りに行き、ルールに合うものに自動で署名する。手間は運営の自動署名と同じ。API とは HTTP だけで話し、API の内部コードを使わない。
+  - **ブラウザ**: 支援団体ポータルの「署名待ち」。鍵はそのブラウザの localStorage にだけ置く。ボタンで署名するか、ページを開いている間だけ自動で署名する。
+- ドナーのルール: 同じトークンであること、返還期限（`CancelAfter`）と条件（`Condition`）が付いた Escrow であること、自分あてでないこと、1 件の上限額以内であること。`TrustSet` は同じトークンのときだけ。それ以外（ただの Payment など）には署名しない。合わない依頼は辞退し（`POST /api/signing-requests/:id/decline`）、Worker がジョブを失敗にして予算と世帯上限の枠を戻す。10 分署名されない Escrow の依頼も同じく失敗にする。
+- 運営が送るのは、Operator の取引（口座の有効化、Credential、EscrowFinish、EscrowCancel）と、ローカル用テストトークンの発行者の取引だけ。EscrowFinish と EscrowCancel は誰が送ってもよい取引なので、ドナーの鍵はいらない。
+- 新規登録の団体は、自分の口座アドレスを持って登録する。ブラウザで鍵を作る（そのブラウザにだけ保存）か、手元の口座のアドレスを入れる。`organizations.xrpl_seed` 列は削除した。
+- デモの 3 ドナー（市・県・国）の鍵は、bootstrap が作った state ファイル（gitignore 済み）にある。各ドナーの署名エージェントがそこから読む。API と Worker は起動時に、state ファイルのドナーの鍵を読み捨てる（`connectXrpl`）。
+- 署名依頼は 1 署名者につき 1 件ずつ出す（Sequence の順序を保つため）。そのため Escrow の作成は、ドナーの署名の往復の分だけ遅くなる（ローカルで 1 件 1〜2 秒）。
+- 制約: マスターキーでの署名だけを受け付ける（Regular Key とマルチシグは未対応）。依頼の一覧と辞退は、ほかのドナー向け API と同じくデモ用のヘッダー認証（`x-demo-org`）。署名済み blob の受付は認証なしでよい（依頼の口座の鍵でしか通らないため）。
+- 採用しなかった案: 運営による代理署名（元の方式。運営がドナーの資金を動かせてしまう）。HSM/KMS（鍵を運営の手元に置く点は変わらない）。
 
 ## D-16 受給資格の XRPL Credential（2026-12-09）
 - **判断**: 受給者の口座が有効化されたら、Operator が `CredentialCreate`（Subject = 受給者の口座、CredentialType = `OpenAid/VerifiedResident`）を送る。中身は固定の文字列だけで、個人情報も地区も入れない。Worker は `EscrowCreate` の直前に `ledger_entry` で、Operator が発行した Credential が検証済み台帳にあるかを確かめる。なければ署名せずにジョブを失敗させ、予算と世帯上限の枠を解放する。給付の申請も、Credential の発行が済むまで受け付けない。
@@ -38,7 +47,7 @@
 - 見直し: 発行者を行政（または Trust Registry に載った発行者）にする。失効時の `CredentialDelete`。`Expiration` の設定。
 
 ## D-15 支援団体の新規登録と個人の寄付（2026-12-10）
-- **判断**: ドナーは種別を持たない。誰でも団体名だけで登録でき、API が鍵を作って DB に保存し、Worker が Operator からの XRP 送付 → 団体の鍵による TrustSet の順に口座を準備する（`xrpl_jobs` の `activate_donor` → `donor_trust_set`）。
+- **判断**: ドナーは種別を持たない。誰でも団体名と自分の口座アドレスで登録でき、Worker が Operator からの XRP 送付 → 団体自身が署名する TrustSet の順に口座を準備する（`xrpl_jobs` の `activate_donor` → `donor_trust_set`。D-03）。
 - 個人は 1 人ずつドナーにせず、団体の拠出（Contribution）に寄付する。ドナー × 受給者ごとに Escrow を作る設計なので、個人をドナーにすると Escrow の本数・ドナー側の準備金・鍵の管理が人数分に増えるため。
 - 寄付は個人がブラウザで署名する Payment で、Memo（`openaid/gift`）に拠出 ID だけを入れる。API は tx hash から台帳上の検証済み Payment を読み、成功・宛先が拠出の団体の口座・`delivered_amount` がトークンであることを確かめてから、届いた額を拠出額に加える。tx hash を主キーにして二重登録を防ぐ。台帳で着金した分だけ予算が増えるので、予算が口座残高を超えない（D-12）。
 - 拠出額 0 での参加を許す（寄付だけで始める団体のため）。

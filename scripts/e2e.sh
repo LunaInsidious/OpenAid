@@ -20,8 +20,8 @@ else
   # Two workers on separate DBs would sign for the same accounts and collide on Sequence.
   # Capture first: piping into `grep -q` SIGPIPEs services.sh, which pipefail turns into "no match".
   demo_status="$(./scripts/services.sh status)"
-  if grep -q '^worker: running' <<<"$demo_status"; then
-    echo "on $XRPL_NETWORK the e2e shares the demo's XRPL accounts; stop the demo worker first (./scripts/services.sh stop)" >&2
+  if grep -qE '^(worker|donor-[a-z]+): running' <<<"$demo_status"; then
+    echo "on $XRPL_NETWORK the e2e shares the demo's XRPL accounts; stop the demo worker and donor agents first (./scripts/services.sh stop)" >&2
     exit 1
   fi
 fi
@@ -43,6 +43,11 @@ trap cleanup EXIT
 set -m
 pnpm --filter @openaid/api -s start > .local/logs/e2e-api.log 2>&1 & pids+=($!)
 pnpm --filter @openaid/api -s worker > .local/logs/e2e-worker.log 2>&1 & pids+=($!)
+# The demo donors sign their own escrows (D-03): one agent each, with the test key the bootstrap made.
+for d in city prefecture nation; do
+  DONOR_ORG="org-$d" DONOR_ALIAS="donor_$d" DONOR_STATE_FILE="$XRPL_STATE_FILE" \
+    pnpm --filter @openaid/api -s donor-agent > ".local/logs/e2e-donor-$d.log" 2>&1 & pids+=($!)
+done
 set +m
 
 for _ in $(seq 1 30); do curl -sf "http://localhost:${API_PORT}/health" >/dev/null && break; sleep 1; done

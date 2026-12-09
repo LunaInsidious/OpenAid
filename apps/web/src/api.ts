@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 const API = import.meta.env.VITE_API_URL as string | undefined;
 if (!API) throw new Error('VITE_API_URL is not set (see .env.example)');
+export const API_URL = API;
 
 export interface AppConfig {
   network: string;

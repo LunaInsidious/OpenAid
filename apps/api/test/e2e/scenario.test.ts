@@ -5,7 +5,7 @@
 import { describe, expect, it, beforeAll } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { Client, Wallet } from 'xrpl';
-import { hasCredential, nodeClientOptions } from '@openaid/xrpl';
+import { hasCredential, nodeClientOptions, signPendingRequests, type PendingRequest } from '@openaid/xrpl';
 import { sign } from 'ripple-keypairs';
 import { scaled } from '../../src/db/demo-scale.js';
 
@@ -99,6 +99,24 @@ async function fundedGiver(value: string): Promise<Wallet> {
   const r = await xrpl.submitAndWait({ TransactionType: 'Payment', Account: city.address, Destination: giver.address, Amount: { currency: config.token.currency, issuer: config.token.issuer, value } }, { wallet: city });
   expect((r.result.meta as { TransactionResult: string }).TransactionResult).toBe('tesSUCCESS');
   return giver;
+}
+
+/** The donor's side (D-03): signs its own signing requests with its own key, as its agent or browser would. */
+function startDonorSigner(orgId: string, wallet: Wallet): () => Promise<void> {
+  let on = true;
+  const loop = (async () => {
+    while (on) {
+      await signPendingRequests({
+        apiUrl: API, orgId, wallet, client: xrpl, headers: { 'x-demo-org': orgId },
+        rules: { address: wallet.address, token: config.token, maxEscrowAmount: '10' },
+      });
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  })();
+  return async () => {
+    on = false;
+    await loop;
+  };
 }
 
 async function trustLine(w: Wallet) {
@@ -242,56 +260,76 @@ describe('multi-donor flood relief on XRPL', () => {
   }, 240_000);
 
   it('registers a new donor, funds it from an individual gift, and pays a beneficiary from it', async () => {
-    const reg = await api('/api/donors', { method: 'POST', body: JSON.stringify({ name: `e2e 基金 ${Date.now()}` }) });
+    // The donor keeps its key: the platform only learns the address.
+    const donorKey = Wallet.generate();
+    const reg = await api('/api/donors', { method: 'POST', body: JSON.stringify({ name: `e2e 基金 ${Date.now()}`, address: donorKey.address }) });
     expect(reg.status, JSON.stringify(reg.body)).toBe(200);
     const org = reg.body as { id: string; xrpl_address: string };
-    // The worker funds the account (operator), then the donor's own key sets its trust line.
-    await until(() => api<any[]>('/api/donors'), (r) => Boolean(r.body.find((d) => d.id === org.id)?.xrpl_ready_at));
+    expect(org.xrpl_address).toBe(donorKey.address);
 
-    // Joins with nothing of its own: the budget will come from gifts.
-    const policy = { name: 'e2e 見舞金', purpose: '食料・水', eligibility: { min_damage_score: 0.3 }, grant: { base_amount: scaled('1') }, claim_ttl_seconds: 600 };
-    const joined = await api('/api/contributions', { method: 'POST', org: org.id, body: JSON.stringify({ programmeId: PROGRAMME, budget: '0', policy }) });
-    expect(joined.status, JSON.stringify(joined.body)).toBe(200);
-    const contributionId = joined.body.id as string;
+    // The operator funds the account; the trust line then waits as a request only the donor's key can complete.
+    const pending = await until(() => api<PendingRequest[]>(`/api/donors/${org.id}/signing-requests`, { org: org.id }), (r) => r.body.length === 1);
+    const request = pending.body[0]!;
+    expect(request.tx).toMatchObject({ TransactionType: 'TrustSet', Account: donorKey.address });
+    expect((await api(`/api/donors/${org.id}/signing-requests`, { org: 'org-city' })).status).toBe(403);
+    const filled = (await xrpl.autofill(request.tx as never)) as unknown as Record<string, any>;
+    const post = (tx_blob: string) => api(`/api/signing-requests/${request.id}`, { method: 'POST', body: JSON.stringify({ tx_blob }) });
+    // Signed by another key, or the donor's key over different content: both refused.
+    expect((await post(Wallet.generate().sign(filled as never).tx_blob)).status).toBe(400);
+    const tampered = { ...filled, LimitAmount: { ...filled.LimitAmount, value: '1' } };
+    expect((await post(donorKey.sign(tampered as never).tx_blob)).status).toBe(400);
 
-    // No budget yet: the MK-02 household (cap not reached) gets nothing from this donor.
-    const before = byDonor((await api('/api/beneficiary/apply/' + PROGRAMME, { method: 'POST', token: mk02Token })).body);
-    expect(before[contributionId].status).toBe('budget_exhausted');
+    const stopSigner = startDonorSigner(org.id, donorKey);
+    try {
+      await until(() => api<any[]>('/api/donors'), (r) => Boolean(r.body.find((d) => d.id === org.id)?.xrpl_ready_at));
 
-    const giver = await fundedGiver(scaled('2'));
-    const pay = await xrpl.submitAndWait(
-      {
-        TransactionType: 'Payment',
-        Account: giver.address,
-        Destination: org.xrpl_address,
-        Amount: { currency: config.token.currency, issuer: config.token.issuer, value: scaled('2') },
-        Memos: [{ Memo: { MemoType: hex(config.giftMemoType), MemoData: hex(contributionId) } }],
-      },
-      { wallet: giver },
-    );
-    expect((pay.result.meta as { TransactionResult: string }).TransactionResult).toBe('tesSUCCESS');
-    const gift = await api('/api/gifts', { method: 'POST', body: JSON.stringify({ txHash: pay.result.hash }) });
-    expect(gift.body).toMatchObject({ contributionId, amount: scaled('2'), duplicate: false });
-    // Registering the same payment again changes nothing.
-    expect((await api('/api/gifts', { method: 'POST', body: JSON.stringify({ txHash: pay.result.hash }) })).body.duplicate).toBe(true);
-    const { body: donor } = await api(`/api/donors/${org.id}`);
-    expect(Number(donor.contributions[0].budget)).toBeCloseTo(Number(scaled('2')), 9);
-    expect(Number(donor.ledger.balance)).toBeCloseTo(Number(scaled('2')), 9);
+      // Joins with nothing of its own: the budget will come from gifts.
+      const policy = { name: 'e2e 見舞金', purpose: '食料・水', eligibility: { min_damage_score: 0.3 }, grant: { base_amount: scaled('1') }, claim_ttl_seconds: 600 };
+      const joined = await api('/api/contributions', { method: 'POST', org: org.id, body: JSON.stringify({ programmeId: PROGRAMME, budget: '0', policy }) });
+      expect(joined.status, JSON.stringify(joined.body)).toBe(200);
+      const contributionId = joined.body.id as string;
 
-    // The gift now funds an escrow from the new donor's own account, claimed like any other.
-    const after = byDonor((await api('/api/beneficiary/apply/' + PROGRAMME, { method: 'POST', token: mk02Token })).body);
-    expect(after[contributionId]).toMatchObject({ status: 'allocated', amount: scaled('1') });
-    const mine = (r: { body: any[] }) => r.body.find((a) => a.contribution_id === contributionId);
-    const locked = await until(() => api<any[]>('/api/beneficiary/allocations', { token: mk02Token }), (r) => mine(r)?.state === 'locked');
-    expect(mine(locked).escrow_owner).toBe(org.xrpl_address);
-    await api('/api/beneficiary/claim', { method: 'POST', token: mk02Token, body: JSON.stringify({ allocationIds: [mine(locked).id] }) });
-    const done = await until(() => api<any[]>('/api/beneficiary/allocations', { token: mk02Token }), (r) => mine(r)?.state === 'disbursed');
-    expect((await api(`/api/audit/allocations/${mine(done).id}/verify`)).body.consistent).toBe(true);
+      // No budget yet: the MK-02 household (cap not reached) gets nothing from this donor.
+      const before = byDonor((await api('/api/beneficiary/apply/' + PROGRAMME, { method: 'POST', token: mk02Token })).body);
+      expect(before[contributionId].status).toBe('budget_exhausted');
 
-    // The giver sees the gift and where the pot it joined stands.
-    const { body: view } = await api(`/api/gifts?giver=${giver.address}`);
-    expect(view.gifts).toHaveLength(1);
-    expect(Number(view.contributions[0].disbursed)).toBeCloseTo(Number(scaled('1')), 9);
+      const giver = await fundedGiver(scaled('2'));
+      const pay = await xrpl.submitAndWait(
+        {
+          TransactionType: 'Payment',
+          Account: giver.address,
+          Destination: org.xrpl_address,
+          Amount: { currency: config.token.currency, issuer: config.token.issuer, value: scaled('2') },
+          Memos: [{ Memo: { MemoType: hex(config.giftMemoType), MemoData: hex(contributionId) } }],
+        },
+        { wallet: giver },
+      );
+      expect((pay.result.meta as { TransactionResult: string }).TransactionResult).toBe('tesSUCCESS');
+      const gift = await api('/api/gifts', { method: 'POST', body: JSON.stringify({ txHash: pay.result.hash }) });
+      expect(gift.body).toMatchObject({ contributionId, amount: scaled('2'), duplicate: false });
+      // Registering the same payment again changes nothing.
+      expect((await api('/api/gifts', { method: 'POST', body: JSON.stringify({ txHash: pay.result.hash }) })).body.duplicate).toBe(true);
+      const { body: donor } = await api(`/api/donors/${org.id}`);
+      expect(Number(donor.contributions[0].budget)).toBeCloseTo(Number(scaled('2')), 9);
+      expect(Number(donor.ledger.balance)).toBeCloseTo(Number(scaled('2')), 9);
+
+      // The gift now funds an escrow from the new donor's own account, claimed like any other.
+      const after = byDonor((await api('/api/beneficiary/apply/' + PROGRAMME, { method: 'POST', token: mk02Token })).body);
+      expect(after[contributionId]).toMatchObject({ status: 'allocated', amount: scaled('1') });
+      const mine = (r: { body: any[] }) => r.body.find((a) => a.contribution_id === contributionId);
+      const locked = await until(() => api<any[]>('/api/beneficiary/allocations', { token: mk02Token }), (r) => mine(r)?.state === 'locked');
+      expect(mine(locked).escrow_owner).toBe(org.xrpl_address);
+      await api('/api/beneficiary/claim', { method: 'POST', token: mk02Token, body: JSON.stringify({ allocationIds: [mine(locked).id] }) });
+      const done = await until(() => api<any[]>('/api/beneficiary/allocations', { token: mk02Token }), (r) => mine(r)?.state === 'disbursed');
+      expect((await api(`/api/audit/allocations/${mine(done).id}/verify`)).body.consistent).toBe(true);
+
+      // The giver sees the gift and where the pot it joined stands.
+      const { body: view } = await api(`/api/gifts?giver=${giver.address}`);
+      expect(view.gifts).toHaveLength(1);
+      expect(Number(view.contributions[0].disbursed)).toBeCloseTo(Number(scaled('1')), 9);
+    } finally {
+      await stopSigner();
+    }
   }, 180_000);
 
   it('refuses a payment that does not name a contribution', async () => {

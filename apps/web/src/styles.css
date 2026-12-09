@@ -217,3 +217,7 @@ details.editor summary { cursor: pointer; color: var(--accent); }
 .hint { font-size: 12px; color: var(--muted); }
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
 .form-grid .field small { font-size: 12px; }
+.sign-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-top: 12px; }
+.sign-controls label { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; }
+.sign-controls input:not([type='checkbox']) { width: 6em; }
+.sign-controls input[type='checkbox'] { width: auto; margin: 0; }

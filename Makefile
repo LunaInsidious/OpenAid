@@ -42,7 +42,7 @@ seed:             ## schemas + synthetic residents + demo disaster/programme (id
 
 test:             ## unit tests (no network)
 	pnpm --filter @openaid/api -s test
-	pnpm --filter @openaid/xrpl exec vitest run test/conditions.test.ts
+	pnpm --filter @openaid/xrpl exec vitest run test/conditions.test.ts test/signing.test.ts
 
 test-e2e:         ## token-escrow PoC + full scenario on a throwaway API/worker/DB (demo stack untouched; see scripts/e2e.sh)
 	AID_DB=$(AID_DB) ./scripts/e2e.sh
