@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, fmtAmount, usePoll, type AppConfig } from '../api';
-import { ErrorLine, SplitBar, StateBadge, TxHash } from '../components';
+import { duration, ErrorLine, Help, MONEY_HELP, SplitBar, StateBadge, TxHash } from '../components';
 
 interface Policy {
   name: string;
@@ -61,7 +61,8 @@ export function DonorView({ config, orgId }: { config: AppConfig; orgId: string 
     return (
       <section className="panel">
         <h2>{s.org.name}</h2>
-        <p>団体の XRPL 口座を準備しています（手数料用の XRP の送付と、{unit} の受け取り設定）。数秒で終わります。</p>
+        <p>団体の XRPL 口座を準備しています。数秒で終わります。</p>
+        <p className="muted small">手数料と準備金に使う XRP を送り、{unit} を受け取れるように設定しています。</p>
         <p className="muted small">
           口座 <code>{s.org.xrpl_address}</code>
         </p>
@@ -80,14 +81,19 @@ export function DonorView({ config, orgId }: { config: AppConfig; orgId: string 
       )}
       {s?.ledger && (
         <div className="ledger-check panel">
-          <span className={matches ? 'ok' : 'warn'}>{matches ? '台帳と一致' : '台帳と差異あり（処理中の取引を含む可能性）'}</span>
+          <span className={matches ? 'ok' : 'warn'}>
+            {matches ? '台帳と一致' : '台帳と差異あり'}
+            <Help>
+              アプリの記録で拘束中の額と、XRPL 台帳にある Escrow の合計を比べています。処理中の取引があると、確定するまでの数秒だけ差が出ることがあります。
+            </Help>
+          </span>
           <span className="muted small">
             台帳で拘束中 {fmtAmount(ledgerTracked)} ／ アプリの記録 {fmtAmount(dbEscrowed)} ／ 口座残高 {fmtAmount(s.ledger.balance)} {unit}
           </span>
           {s.ledger.untrackedCount > 0 && (
-            <span className="muted small" title="台帳にはあるが、このアプリの記録にない Escrow（テストなど別の経路で作られたもの）">
-              ほかに記録外の Escrow が {s.ledger.untrackedCount} 件（
-              {fmtAmount(s.ledger.untrackedTotal)}）
+            <span className="muted small">
+              記録外の Escrow {s.ledger.untrackedCount} 件 {fmtAmount(s.ledger.untrackedTotal)} {unit}
+              <Help>台帳にはあるが、このアプリの記録にない Escrow です。テストなど、アプリを通さずに作られたものです。</Help>
             </span>
           )}
         </div>
@@ -111,15 +117,16 @@ export function DonorView({ config, orgId }: { config: AppConfig; orgId: string 
                 total={n(c.budget)}
                 parts={[
                   { label: '給付済み', value: n(c.disbursed), tone: 'done' },
-                  { label: '拘束中（受け取り待ち）', value: pending, tone: 'go' },
-                  { label: '返還処理中', value: n(c.unclaimed_expired), tone: 'bad' },
-                  { label: '未割当', value: n(c.available), tone: 'idle' },
+                  { label: '拘束中', value: pending, tone: 'go', help: MONEY_HELP.locked },
+                  { label: '返還処理中', value: n(c.unclaimed_expired), tone: 'bad', help: MONEY_HELP.returning },
+                  { label: '未割当', value: n(c.available), tone: 'idle', help: MONEY_HELP.available },
                 ]}
               />
               <p className="muted small">
                 返還済み累計 {fmtAmount(c.reverted)} {unit}
-                （未割当に戻り再利用可）
-                {c.gift_count > 0 && `。拠出額のうち個人からの寄付 ${c.gift_count}件 ${fmtAmount(c.gift_total)} ${unit}`}
+                <Help>受け取り期限を過ぎて団体の口座に戻った額の累計です。戻った分は未割当に含まれ、次の給付に使われます。</Help>
+                {c.gift_count > 0 && `　個人からの寄付 ${c.gift_count}件 ${fmtAmount(c.gift_total)} ${unit}`}
+                {c.gift_count > 0 && <Help>拠出額に含まれています。個人の寄付は、台帳で着金を確かめてから拠出額に加えています。</Help>}
               </p>
               <PolicySummary policy={c.policy} version={c.policy_version} unit={unit} />
               <PolicyEditor key={`${c.id}-${c.policy_version}`} orgId={orgId} contributionId={c.id} policy={c.policy} onSaved={summary.refresh} />
@@ -135,7 +142,10 @@ export function DonorView({ config, orgId }: { config: AppConfig; orgId: string 
             <table>
               <thead>
                 <tr>
-                  <th>受給者（仮名）</th>
+                  <th>
+                    受給者
+                    <Help>受給者ごとの仮名の ID です。団体には、氏名や住所を渡しません。</Help>
+                  </th>
                   <th>受け取り口座</th>
                   <th className="num">金額</th>
                   <th>状態</th>
@@ -185,7 +195,8 @@ function PolicySummary({ policy: p, version, unit }: { policy: Policy; version: 
   return (
     <div className="policy">
       <h3>
-        給付条件「{p.name}」<span className="muted small">（第{version}版）</span>
+        給付条件「{p.name}」<span className="muted small">第{version}版</span>
+        <Help>条件を変えると新しい版になります。すでに割り当てた分は、割り当てたときの版のままです。</Help>
       </h3>
       <dl>
         <dt>対象</dt>
@@ -197,11 +208,11 @@ function PolicySummary({ policy: p, version, unit }: { policy: Policy; version: 
           {p.grant.elderly_bonus && `、65歳以上は +${fmtAmount(p.grant.elderly_bonus)}`}
           {p.grant.repeat_hit_bonus && `、過去にも被災した地区なら +${fmtAmount(p.grant.repeat_hit_bonus)}`}
         </dd>
-        <dt>受け取り期限</dt>
-        <dd>
-          {ttl >= 3600 ? `${ttl / 3600}時間` : ttl >= 60 ? `${Math.round(ttl / 60)}分` : `${ttl}秒`}
-          （過ぎると自動で返還）
-        </dd>
+        <dt>
+          受け取り期限
+          <Help>被災者への給付が決まって Escrow を作った時点から数えます。過ぎても受け取られなければ、その分は自動で団体の口座に戻ります。</Help>
+        </dt>
+        <dd>{duration(ttl)}</dd>
       </dl>
     </div>
   );
@@ -226,7 +237,7 @@ function PolicyEditor({ orgId, contributionId, policy, onSaved }: { orgId: strin
   };
   return (
     <details className="editor">
-      <summary>条件を変更する（JSON）</summary>
+      <summary>条件を JSON で変更する</summary>
       <textarea id={`policy-${contributionId}`} className="code" rows={14} value={text} onChange={(e) => setText(e.target.value)} />
       <button className="primary" onClick={save}>
         新しい版として保存
@@ -299,7 +310,7 @@ function JoinProgramme({ orgId, unit, joined, balance, onJoined }: { orgId: stri
 }
 
 function JoinForm({ orgId, unit, balance, programme, onJoined }: { orgId: string; unit: string; balance: string; programme: Programme; onJoined: () => void }) {
-  const [f, setF] = useState({ budget: '', name: '', purpose: '', minScore: '0.5', base: '', elderly: '', ttlMinutes: '60' });
+  const [f, setF] = useState({ budget: '', name: '', purpose: '', minScore: '0.5', base: '', elderly: '', ttl: '7', ttlUnit: '86400' });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
@@ -312,7 +323,7 @@ function JoinForm({ orgId, unit, balance, programme, onJoined }: { orgId: string
         purpose: f.purpose,
         eligibility: { min_damage_score: Number(f.minScore) },
         grant: { base_amount: f.base, ...(f.elderly ? { elderly_bonus: f.elderly } : {}) },
-        claim_ttl_seconds: Math.round(Number(f.ttlMinutes) * 60),
+        claim_ttl_seconds: Math.round(Number(f.ttl) * Number(f.ttlUnit)),
       };
       await api('/api/contributions', { method: 'POST', org: orgId, body: { programmeId: programme.id, budget: f.budget, policy } });
       onJoined();
@@ -329,9 +340,8 @@ function JoinForm({ orgId, unit, balance, programme, onJoined }: { orgId: string
         <label>
           拠出額（{unit}）
           <input inputMode="decimal" value={f.budget} onChange={set('budget')} placeholder="0.2" />
-          <small className="muted">
-            口座残高 {fmtAmount(balance)}
-            。ほかの支援で使う予定の分を除いた額まで。0 にして、個人からの寄付だけで始めることもできます
+          <small className="hint">
+            口座残高 {fmtAmount(balance)}。ほかの支援で使う予定の分を除いた額まで出せます。0 にして、個人からの寄付だけで始めることもできます。
           </small>
         </label>
         <label>
@@ -345,21 +355,29 @@ function JoinForm({ orgId, unit, balance, programme, onJoined }: { orgId: string
         <label>
           対象：地区の被害スコア
           <input inputMode="decimal" value={f.minScore} onChange={set('minScore')} />
-          <small className="muted">0〜1。この値以上の地区の住民が対象</small>
+          <small className="hint">0〜1。この値以上の地区の住民が対象です。</small>
         </label>
         <label>
           1人あたりの額（{unit}）
           <input inputMode="decimal" value={f.base} onChange={set('base')} placeholder="0.01" />
         </label>
         <label>
-          65歳以上への加算（任意）
+          65歳以上への加算
           <input inputMode="decimal" value={f.elderly} onChange={set('elderly')} />
+          <small className="hint">空欄なら加算しません。</small>
         </label>
-        <label>
-          受け取り期限（分）
-          <input inputMode="numeric" value={f.ttlMinutes} onChange={set('ttlMinutes')} />
-          <small className="muted">過ぎると自動で返還</small>
-        </label>
+        <div className="field">
+          <label htmlFor="join-ttl">受け取り期限</label>
+          <span className="inline-form">
+            <input id="join-ttl" inputMode="numeric" value={f.ttl} onChange={set('ttl')} />
+            <select aria-label="受け取り期限の単位" value={f.ttlUnit} onChange={set('ttlUnit')}>
+              <option value="86400">日</option>
+              <option value="3600">時間</option>
+              <option value="60">分</option>
+            </select>
+          </span>
+          <small className="hint">給付が決まってから数えます。過ぎても受け取られなければ、団体の口座に戻ります。</small>
+        </div>
       </div>
       <button className="primary" disabled={busy} onClick={submit}>
         {busy ? '登録中…' : '参加する'}

@@ -87,7 +87,7 @@ function Shell({ portal, product, config, user, onLogout, children }: { portal: 
       </header>
       <main>{children}</main>
       <footer className="muted small">
-        デモ用のプロトタイプです（{config.network === 'local' ? 'ローカル検証環境' : `XRPL ${config.network}`}・{config.token.displayName}）。住民・被害の数値は架空です（河川の洪水予報のみ気象庁の実データ）。
+        デモ用のプロトタイプです。接続先は{config.network === 'local' ? 'ローカル検証環境' : `XRPL ${config.network}`}、トークンは {config.token.displayName} です。住民と被害の数値は架空で、河川の洪水予報だけが気象庁の実データです。
       </footer>
     </div>
   );
@@ -195,8 +195,8 @@ function DonorSignUp({ onRegistered }: { onRegistered: (orgId: string) => Promis
 }
 
 const PORTALS: [string, string, string, string][] = [
-  ['/aid', '被災者', '南川市 災害支援金 受け取り', '住民が本人確認し、支援金を申請して受け取る（スマホ向け）'],
-  ['/donor', '支援団体（自治体・国・NGO など）', 'OpenAid 支援団体ポータル', '団体を登録し、出したお金の行き先と給付条件を管理する'],
+  ['/aid', '被災者', '南川市 災害支援金 受け取り', '住民が本人確認し、支援金を申請して受け取る。スマホ向け'],
+  ['/donor', '支援団体', 'OpenAid 支援団体ポータル', '団体を登録し、出したお金の行き先と給付条件を管理する'],
   ['/give', '個人の寄付者', 'OpenAid 寄付', '支援団体の支援に、自分のウォレットから寄付して行き先を確かめる'],
   ['/coordinator', '自治体の災害対策本部', 'OpenAid 運営管理', '地区ごとの被害評価と、支援全体の進み具合を見る'],
   ['/audit', '独立監査人', 'OpenAid 監査', 'すべての給付が XRPL 台帳と一致しているかを確かめる'],
@@ -228,7 +228,7 @@ function DemoIndex({ config }: { config: AppConfig }) {
           </ul>
         </section>
       </main>
-      <footer className="muted small">このページはデモ用で、製品には含まれません（{config.token.displayName}）。</footer>
+      <footer className="muted small">このページはデモ用で、製品には含まれません。トークンは {config.token.displayName} です。</footer>
     </div>
   );
 }

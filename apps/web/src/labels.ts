@@ -42,8 +42,8 @@ export const RECIPIENT_STATE: Record<string, { label: string; tone: string }> = 
   disbursing: { label: '送金中', tone: 'wait' },
   disbursed: { label: '受け取り済み', tone: 'done' },
   failed: { label: '失敗', tone: 'bad' },
-  expired: { label: '期限切れ（返還中）', tone: 'bad' },
-  reverting: { label: '期限切れ（返還中）', tone: 'bad' },
+  expired: { label: '期限切れ・返還中', tone: 'bad' },
+  reverting: { label: '期限切れ・返還中', tone: 'bad' },
   reverted: { label: '期限切れ・ドナーに返還', tone: 'back' },
 };
 

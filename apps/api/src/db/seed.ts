@@ -111,7 +111,7 @@ const contributions: { id: string; org: string; budget: string; priority: number
       purpose: '当面の生活費',
       eligibility: { min_damage_score: 0.3 },
       grant: { base_amount: scaled('1') },
-      claim_ttl_seconds: 900,
+      claim_ttl_seconds: 7 * 86_400,
     },
   },
   {
@@ -124,7 +124,7 @@ const contributions: { id: string; org: string; budget: string; priority: number
       purpose: '生活必需品・住居清掃',
       eligibility: { min_damage_score: 0.5 },
       grant: { base_amount: scaled('1.5'), severity_tiers: [{ min_score: 0.8, amount: scaled('2') }], elderly_bonus: scaled('0.5') },
-      claim_ttl_seconds: 900,
+      claim_ttl_seconds: 7 * 86_400,
     },
   },
   {

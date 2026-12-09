@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Client, Wallet } from 'xrpl';
 import { api, fmtAmount, usePoll, type AppConfig } from '../api';
-import { ErrorLine, SplitBar, TxHash } from '../components';
+import { ErrorLine, Help, MONEY_HELP, SplitBar, TxHash } from '../components';
 
 /** A contribution as the giver sees it: whose money, for what, and where it stands. */
 interface Target {
@@ -190,7 +190,10 @@ function GiverWallet({ config, wallet, onForget }: { config: AppConfig; wallet: 
           <dd>
             <code>{wallet.address}</code>
           </dd>
-          <dt>残高（XRPL 台帳から取得）</dt>
+          <dt>
+            残高
+            <Help>このブラウザが XRPL 台帳から直接読んだ値です。運営のサーバは通していません。</Help>
+          </dt>
           <dd>{state ? `${fmtAmount(state.token)} ${unit} ／ ${fmtAmount(state.xrp)} XRP` : '…'}</dd>
         </dl>
         {state && !state.exists && (
@@ -198,7 +201,7 @@ function GiverWallet({ config, wallet, onForget }: { config: AppConfig; wallet: 
             <button className="primary" disabled={busy !== null} onClick={getXrp}>
               {busy === 'xrp' ? '受け取り中…' : local ? 'テスト用の XRP を受け取る' : 'Testnet の faucet から XRP を受け取る'}
             </button>
-            <span className="muted small">手数料と口座の準備金に使います</span>
+            <span className="hint">手数料と口座の準備金に使います。</span>
           </div>
         )}
         {state?.exists && !state.trustLine && (
@@ -216,7 +219,7 @@ function GiverWallet({ config, wallet, onForget }: { config: AppConfig; wallet: 
               </button>
             ) : (
               <span className="small">
-                https://tryrlusd.com で、上のアドレスにテスト用の RLUSD を受け取ってください（GitHub ログインが必要）。
+                https://tryrlusd.com で、上のアドレスにテスト用の RLUSD を受け取ってください。受け取りには GitHub のログインが要ります。
               </span>
             )}
           </div>
@@ -289,7 +292,10 @@ function GiveForm({ config, wallet, balance, onGiven }: { config: AppConfig; wal
               <th>使い道</th>
               <th className="num">拠出額</th>
               <th className="num">給付済み</th>
-              <th className="num">個人の寄付</th>
+              <th className="num">
+                個人の寄付
+                <Help>この拠出に届いた個人の寄付の件数と合計です。拠出額に含まれています。</Help>
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -318,7 +324,7 @@ function GiveForm({ config, wallet, balance, onGiven }: { config: AppConfig; wal
         <label>
           金額（{unit}）
           <input id="give-amount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="1" />
-          <small className="muted">残高 {fmtAmount(balance)}</small>
+          <small className="hint">残高 {fmtAmount(balance)}</small>
         </label>
         <button className="primary big" disabled={!chosen || !(Number(amount) > 0) || busy} onClick={give}>
           {busy ? '送金中…' : chosen ? `${chosen.donor_name} に寄付する` : '寄付する'}
@@ -364,19 +370,25 @@ function MyGiftList({ config, address }: { config: AppConfig; address: string })
           })}
         </tbody>
       </table>
-      <h3>寄付先の資金の行き先</h3>
+      <h3>
+        寄付先の資金の行き先
+        <Help>団体の資金はまとめて扱うので、あなたの寄付がどの被災者に届いたかまでは区別できません。ここには寄付先の拠出全体の内訳を出しています。</Help>
+      </h3>
       {m.contributions.map((c) => (
         <div key={c.id} className="policy">
-          <p>
-            <strong>{c.donor_name}</strong>「{c.policy.name}」（{c.programme_name}）：拠出額 {fmtAmount(c.budget)} {unit}（うち個人の寄付 {c.gift_count}件 {fmtAmount(c.gift_total)}）
+          <h4>
+            {c.donor_name}「{c.policy.name}」
+          </h4>
+          <p className="muted small">
+            {c.programme_name}　拠出額 {fmtAmount(c.budget)} {unit}　うち個人の寄付 {c.gift_count}件 {fmtAmount(c.gift_total)} {unit}
           </p>
           <SplitBar
             total={n(c.budget)}
             parts={[
               { label: '給付済み', value: n(c.disbursed), tone: 'done' },
-              { label: '拘束中（受け取り待ち）', value: n(c.locked) + n(c.reserved), tone: 'go' },
-              { label: '返還処理中', value: n(c.unclaimed_expired), tone: 'bad' },
-              { label: '未割当', value: n(c.available), tone: 'idle' },
+              { label: '拘束中', value: n(c.locked) + n(c.reserved), tone: 'go', help: MONEY_HELP.locked },
+              { label: '返還処理中', value: n(c.unclaimed_expired), tone: 'bad', help: MONEY_HELP.returning },
+              { label: '未割当', value: n(c.available), tone: 'idle', help: MONEY_HELP.available },
             ]}
           />
         </div>

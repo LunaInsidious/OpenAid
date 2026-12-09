@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Client, Wallet } from 'xrpl';
 import { sign } from 'ripple-keypairs';
 import { api, fmtAmount, usePoll, type AppConfig } from '../api';
-import { Deadline, ErrorLine, TxHash } from '../components';
+import { Deadline, ErrorLine, Help, TxHash } from '../components';
 import { applyLabel, breakdownLabel, checkLabel, RECIPIENT_STATE } from '../labels';
 
 const SESSION_KEY = 'openaid.session';
@@ -131,7 +131,7 @@ function Login({ config, onToken }: { config: AppConfig; onToken: (t: string) =>
           <select id="resident" value={residentNumber} onChange={(e) => setResidentNumber(e.target.value)}>
             {DEMO_RESIDENTS.map(([n, d]) => (
               <option key={n} value={n}>
-                {n}（{d}）
+                {n}　{d}
               </option>
             ))}
           </select>
@@ -153,7 +153,7 @@ function Login({ config, onToken }: { config: AppConfig; onToken: (t: string) =>
         <ErrorLine error={error} />
       </div>
       <p className="fine">
-        南川市の住民 ID（模擬）で本人確認します。このアプリに渡るのは、住んでいる地区・年齢区分・世帯人数だけです。デモ用の住民の PIN はすべて 1234 です。
+        南川市の模擬の住民 ID で本人確認します。このアプリに渡るのは、住んでいる地区・年齢区分・世帯人数だけです。デモ用の住民の PIN はすべて 1234 です。
       </p>
     </Screen>
   );
@@ -440,7 +440,7 @@ function ProgrammeDetail({
             <dt>お住まいの地区の被害</dt>
             <dd>
               スコア {pv.damage.score}
-              {pv.repeatHit && '（過去にも被災）'}
+              {pv.repeatHit && '・過去にも被災'}
             </dd>
           </>
         )}
@@ -591,7 +591,7 @@ function PaymentDetail({
         {a.state === 'locked' && (
           <>
             <div className="hero-sub">
-              受け取り期限 {dateTime(a.claim_deadline)}（<Deadline at={a.claim_deadline} />）
+              受け取り期限 {dateTime(a.claim_deadline)}・<Deadline at={a.claim_deadline} />
             </div>
             <button className="primary block" disabled={busy} onClick={claim}>
               {busy ? '手続き中…' : '受け取る'}
@@ -649,7 +649,10 @@ function WalletScreen({ config, me, rows }: { config: AppConfig; me: Me; rows: A
   return (
     <Screen title="口座">
       <div className="hero quiet">
-        <div className="hero-label">残高（XRPL 台帳から取得）</div>
+        <div className="hero-label">
+          残高
+          <Help>このアプリが XRPL 台帳から直接読んだ値です。</Help>
+        </div>
         <div className="hero-amount">
           {balance === null ? '…' : fmtAmount(balance)} <small>{config.token.displayName}</small>
         </div>
@@ -692,7 +695,7 @@ function MyPage({ me, onLogout }: { me: Me; onLogout: () => void }) {
       </dl>
       <p className="fine">氏名・住所・生年月日はこのアプリに渡していません。転居などで内容が変わったときは、もう一度ログインすると最新の情報に更新されます。</p>
       <h2 className="section">お問い合わせ</h2>
-      <p className="fine">南川市 災害対策本部 支援金窓口（平日 9時〜17時）</p>
+      <p className="fine">南川市 災害対策本部 支援金窓口　平日 9時〜17時</p>
       <button className="block" onClick={onLogout}>
         ログアウト
       </button>

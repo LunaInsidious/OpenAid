@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { NewDisaster, Programmes, type Disaster } from './CoordinatorSetup';
 import { api, fmtAmount, usePoll } from '../api';
-import { Card, ErrorLine } from '../components';
+import { Card, ErrorLine, Help } from '../components';
 import { SEVERITY } from '../labels';
 
 interface Zone {
@@ -29,7 +29,7 @@ interface Observation {
 }
 
 const SOURCE_LABEL: Record<string, string> = {
-  jma_flood_forecast: '気象庁 洪水予報（実データ）',
+  jma_flood_forecast: '気象庁 洪水予報',
   river_gauge: '河川水位',
   rainfall: '降水量',
   sar_satellite: '衛星SAR',
@@ -52,7 +52,7 @@ export function CoordinatorView({ orgId }: { orgId: string }) {
           <select value={disaster?.id ?? ''} onChange={(e) => setPicked(e.target.value)}>
             {list.map((d) => (
               <option key={d.id} value={d.id}>
-                {d.name}（{new Date(d.occurred_at).toLocaleDateString('ja-JP')}）
+                {d.name}　{new Date(d.occurred_at).toLocaleDateString('ja-JP')}
               </option>
             ))}
           </select>
@@ -104,8 +104,14 @@ function ZoneAssessments({ disaster }: { disaster: Disaster }) {
             <tr>
               <th>地区</th>
               <th>被害スコア</th>
-              <th title="データの揃い具合と、データ同士の一致度">信頼度</th>
-              <th>スコアへの寄与（データ別）</th>
+              <th>
+                信頼度
+                <Help>データの揃い具合と、データ同士の一致度から出しています。</Help>
+              </th>
+              <th>
+                データ別の寄与
+                <Help>それぞれのデータが、被害スコアをどれだけ押し上げたかです。</Help>
+              </th>
               <th></th>
             </tr>
           </thead>
@@ -143,7 +149,7 @@ function ZoneAssessments({ disaster }: { disaster: Disaster }) {
                   <button aria-expanded={open === z.code} onClick={() => setOpen(open === z.code ? null : z.code)}>
                     {open === z.code ? '根拠を閉じる' : '根拠を見る'}
                   </button>
-                  <button onClick={() => reassess(z.code)} title="最新のデータでもう一度評価する（履歴は残る）">
+                  <button onClick={() => reassess(z.code)} title="最新のデータでもう一度評価します。前の評価も履歴に残ります。">
                     再評価
                   </button>
                 </td>

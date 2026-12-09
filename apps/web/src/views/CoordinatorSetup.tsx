@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api, fmtAmount, usePoll } from '../api';
-import { Card, ErrorLine } from '../components';
+import { Card, ErrorLine, Help } from '../components';
 
 export interface Disaster {
   id: string;
@@ -92,8 +92,11 @@ export function NewDisaster({ orgId, onCreated }: { orgId: string; onCreated: (i
         <thead>
           <tr>
             <th>被災した地区</th>
-            <th>連携する河川（気象庁 指定河川洪水予報）</th>
-            <th>被害の受付件数（100世帯あたり）</th>
+            <th>
+              連携する河川
+              <Help>気象庁の指定河川洪水予報を取り込み、災害の発生から今までの最大警戒レベルを地区の被害評価に使います。</Help>
+            </th>
+            <th>被害の受付件数（件/100世帯）</th>
             <th>24時間雨量（mm）</th>
             <th></th>
           </tr>
@@ -113,7 +116,7 @@ export function NewDisaster({ orgId, onCreated }: { orgId: string; onCreated: (i
                     <option value="">なし</option>
                     {(areas.data ?? []).map((a) => (
                       <option key={a.code} value={a.code}>
-                        {a.name}（最大 レベル{a.peakLevel}）
+                        {a.name}　最大レベル{a.peakLevel}
                       </option>
                     ))}
                   </select>
@@ -124,7 +127,10 @@ export function NewDisaster({ orgId, onCreated }: { orgId: string; onCreated: (i
                 <td>
                   <input disabled={!r.affected} inputMode="decimal" value={r.rainfall} onChange={(e) => update(z, { rainfall: e.target.value })} />
                 </td>
-                <td className="small muted">{r.affected && (sources(r) >= 2 ? '登録時に評価' : 'データ不足（2種類以上で評価）')}</td>
+                <td className="small muted">
+                  {r.affected && (sources(r) >= 2 ? '登録時に評価' : 'データ不足')}
+                  {r.affected && sources(r) < 2 && <Help>被害スコアは 2 種類以上のデータで評価します。足りない地区は、データが揃うまで評価しません。</Help>}
+                </td>
               </tr>
             );
           })}
@@ -261,7 +267,10 @@ function Households({ programmeId }: { programmeId: string }) {
     <table>
       <thead>
         <tr>
-          <th>世帯（仮名）</th>
+          <th>
+            世帯
+            <Help>世帯ごとの仮名の ID です。運営にも世帯の住所や構成は渡りません。</Help>
+          </th>
           <th className="num">割り当て済み</th>
           <th className="num">給付済み</th>
           <th className="num">上限</th>
