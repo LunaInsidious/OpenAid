@@ -5,6 +5,7 @@ import { AuditorView } from './views/Auditor';
 import { BeneficiaryView } from './views/Beneficiary';
 import { CoordinatorView } from './views/Coordinator';
 import { DonorView } from './views/Donor';
+import { GiveView } from './views/Give';
 
 /**
  * Each actor uses their own application at its own URL, signed in as themselves. Nothing links one
@@ -23,6 +24,12 @@ export function App() {
       );
     case '/donor':
       return <DonorPortal config={c} />;
+    case '/give':
+      return (
+        <Shell portal="give" product="OpenAid 寄付" config={c}>
+          <GiveView config={c} />
+        </Shell>
+      );
     case '/coordinator':
       return (
         <OrgGate portal="coordinator" product="OpenAid 運営管理" config={c} orgs={[['org-city', '南川市 災害対策本部']]} note="自治体の職員アカウント">
@@ -44,13 +51,20 @@ function DonorPortal({ config }: { config: AppConfig }) {
   const donors = usePoll(() => api<{ id: string; name: string }[]>('/api/donors'), 60_000, []);
   if (!donors.data) return <ErrorLine error={donors.error} />;
   return (
-    <OrgGate portal="donor" product="OpenAid 支援団体ポータル" config={config} orgs={donors.data.map((d) => [d.id, d.name])} note="支援団体の担当者アカウント">
+    <OrgGate
+      portal="donor"
+      product="OpenAid 支援団体ポータル"
+      config={config}
+      orgs={donors.data.map((d) => [d.id, d.name])}
+      note="支援団体の担当者アカウント"
+      signUp={(signIn) => <DonorSignUp onRegistered={async (id) => (await donors.refresh(), signIn(id))} />}
+    >
       {(orgId) => <DonorView config={config} orgId={orgId} />}
     </OrgGate>
   );
 }
 
-type Portal = 'aid' | 'donor' | 'coordinator' | 'audit';
+type Portal = 'aid' | 'donor' | 'coordinator' | 'audit' | 'give';
 
 function Shell({ portal, product, config, user, onLogout, children }: { portal: Portal; product: string; config: AppConfig; user?: string; onLogout?: () => void; children: ReactNode }) {
   useEffect(() => {
@@ -80,10 +94,30 @@ function Shell({ portal, product, config, user, onLogout, children }: { portal: 
 }
 
 /** Organisation sign-in for the staff portals. Demo only: the API trusts the chosen organisation (see README). */
-function OrgGate({ portal, product, config, orgs, note, children }: { portal: Portal; product: string; config: AppConfig; orgs: [string, string][]; note: string; children: (orgId: string) => ReactNode }) {
+function OrgGate({
+  portal,
+  product,
+  config,
+  orgs,
+  note,
+  signUp,
+  children,
+}: {
+  portal: Portal;
+  product: string;
+  config: AppConfig;
+  orgs: [string, string][];
+  note: string;
+  signUp?: (signIn: (orgId: string) => void) => ReactNode;
+  children: (orgId: string) => ReactNode;
+}) {
   const key = `openaid.${portal}.org`;
   const [orgId, setOrgId] = useState<string | null>(() => sessionStorage.getItem(key));
-  const [choice, setChoice] = useState(orgs[0]![0]);
+  const [choice, setChoice] = useState(orgs[0]?.[0] ?? '');
+  const signIn = (id: string) => {
+    sessionStorage.setItem(key, id);
+    setOrgId(id);
+  };
   const signedIn = orgs.find(([id]) => id === orgId);
   const logout = () => {
     sessionStorage.removeItem(key);
@@ -107,16 +141,15 @@ function OrgGate({ portal, product, config, orgs, note, children }: { portal: Po
             </label>
             <button
               className="primary big"
-              onClick={() => {
-                sessionStorage.setItem(key, choice);
-                setOrgId(choice);
-              }}
+              disabled={!choice}
+              onClick={() => signIn(choice)}
             >
               ログイン
             </button>
           </div>
           <p className="muted small">デモ版のため、{note}の認証は省略しています。</p>
         </section>
+        {signUp?.(signIn)}
       </Shell>
     );
   }
@@ -127,9 +160,44 @@ function OrgGate({ portal, product, config, orgs, note, children }: { portal: Po
   );
 }
 
+/** Register a new donor organisation. Its XRPL account is created and set up by the platform's worker. */
+function DonorSignUp({ onRegistered }: { onRegistered: (orgId: string) => Promise<void> }) {
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const register = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api<{ id: string }>('/api/donors', { method: 'POST', body: { name } });
+      await onRegistered(r.id);
+    } catch (err) {
+      setError((err as Error).message);
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="panel login">
+      <h2>団体を新しく登録する</h2>
+      <p className="muted small">NGO・企業・基金など、誰でも支援団体として参加できます。登録すると、団体専用の XRPL 口座を作ります。</p>
+      <div className="form-row">
+        <label>
+          団体名
+          <input id="donor-signup-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="〇〇基金" />
+        </label>
+        <button className="primary big" disabled={!name.trim() || busy} onClick={register}>
+          {busy ? '登録中…' : '登録してログイン'}
+        </button>
+      </div>
+      <ErrorLine error={error} />
+    </section>
+  );
+}
+
 const PORTALS: [string, string, string, string][] = [
   ['/aid', '被災者', '南川市 災害支援金 受け取り', '住民が本人確認し、支援金を申請して受け取る（スマホ向け）'],
-  ['/donor', '支援団体（市・県・国）', 'OpenAid 支援団体ポータル', '自分の団体が出したお金の行き先と給付条件を管理する'],
+  ['/donor', '支援団体（自治体・国・NGO など）', 'OpenAid 支援団体ポータル', '団体を登録し、出したお金の行き先と給付条件を管理する'],
+  ['/give', '個人の寄付者', 'OpenAid 寄付', '支援団体の支援に、自分のウォレットから寄付して行き先を確かめる'],
   ['/coordinator', '自治体の災害対策本部', 'OpenAid 運営管理', '地区ごとの被害評価と、支援全体の進み具合を見る'],
   ['/audit', '独立監査人', 'OpenAid 監査', 'すべての給付が XRPL 台帳と一致しているかを確かめる'],
 ];

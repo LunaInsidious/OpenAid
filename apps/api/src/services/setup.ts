@@ -22,9 +22,9 @@ export interface ZoneInput {
 
 const newId = (prefix: string) => `${prefix}-${randomUUID().slice(0, 8)}`;
 
-function amount(v: unknown, what: string): Decimal {
-  if (typeof v !== 'string' || !/^\d+(\.\d{1,6})?$/.test(v) || new Decimal(v).lte(0))
-    throw new SetupError(`${what} must be a positive amount with at most 6 decimals`);
+function amount(v: unknown, what: string, { allowZero = false } = {}): Decimal {
+  if (typeof v !== 'string' || !/^\d+(\.\d{1,6})?$/.test(v) || (allowZero ? new Decimal(v).lt(0) : new Decimal(v).lte(0)))
+    throw new SetupError(`${what} must be a ${allowZero ? 'non-negative' : 'positive'} amount with at most 6 decimals`);
   return new Decimal(v);
 }
 
@@ -106,7 +106,8 @@ function requireCovered(balance: string, outstanding: Decimal, add: Decimal) {
 }
 
 export async function joinProgramme(sql: Sql, orgId: string, ledgerBalance: string, input: { programmeId: string; budget: string; policy: unknown }) {
-  const budget = amount(input.budget, 'budget');
+  // Zero is allowed: an organisation funded by individual gifts joins first, and gifts then grow its budget.
+  const budget = amount(input.budget, 'budget', { allowZero: true });
   const errors = validatePolicy(input.policy);
   if (errors.length) throw new SetupError(`invalid policy: ${errors.join('; ')}`);
   const id = newId('contrib');

@@ -174,3 +174,34 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   subject  text,
   data     jsonb NOT NULL DEFAULT '{}'
 );
+
+-- ---------- Donor registration and individual gifts ----------
+
+-- Donors registered at runtime hold their (test) key here; bootstrapped donors keep theirs in the state file.
+-- Same trust model as D-03: the worker signs for donors. xrpl_ready_at: account funded and trust line set.
+ALTER TABLE organizations ADD COLUMN IF NOT EXISTS xrpl_seed text;
+ALTER TABLE organizations ADD COLUMN IF NOT EXISTS xrpl_ready_at timestamptz;
+
+ALTER TABLE xrpl_jobs ADD COLUMN IF NOT EXISTS org_id text REFERENCES organizations(id);
+ALTER TABLE xrpl_jobs ADD COLUMN IF NOT EXISTS destination text;   -- test_funds only
+ALTER TABLE xrpl_jobs ADD COLUMN IF NOT EXISTS amount jsonb;        -- test_funds only: XRPL Amount (drops or token)
+ALTER TABLE xrpl_jobs DROP CONSTRAINT IF EXISTS xrpl_jobs_kind_check;
+ALTER TABLE xrpl_jobs ADD CONSTRAINT xrpl_jobs_kind_check CHECK (kind IN
+  ('escrow_create','escrow_finish','escrow_cancel','activate_wallet','activate_donor','donor_trust_set','test_funds'));
+CREATE UNIQUE INDEX IF NOT EXISTS xrpl_jobs_one_setup_step_per_org
+  ON xrpl_jobs (org_id, kind) WHERE kind IN ('activate_donor','donor_trust_set');
+-- Local test faucet: each address gets XRP once (operator) and tokens once (issuer).
+CREATE UNIQUE INDEX IF NOT EXISTS xrpl_jobs_one_test_funding_per_address
+  ON xrpl_jobs (destination, signer) WHERE kind = 'test_funds';
+
+-- An individual's gift to a donor organisation, earmarked for one of its contributions. Recorded only from a
+-- validated Payment found on the ledger (tx_hash is the proof); its delivered amount is added to the budget.
+CREATE TABLE IF NOT EXISTS gifts (
+  tx_hash          text PRIMARY KEY,
+  contribution_id  text NOT NULL REFERENCES contributions(id),
+  giver_address    text NOT NULL,                      -- the individual's wallet: pseudonymous, already public
+  amount           numeric(20,6) NOT NULL CHECK (amount > 0),
+  ledger_index     int NOT NULL,
+  received_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS gifts_by_giver ON gifts (giver_address);

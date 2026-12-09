@@ -11,7 +11,7 @@ interface Policy {
 }
 
 interface DonorSummary {
-  org: { id: string; name: string; xrpl_address: string };
+  org: { id: string; name: string; xrpl_address: string; xrpl_ready_at: string | null };
   contributions: {
     id: string;
     programme_id: string;
@@ -25,8 +25,11 @@ interface DonorSummary {
     unclaimed_expired: string;
     policy_version: number;
     policy: Policy;
+    gift_count: number;
+    gift_total: string;
   }[];
-  ledger: { address: string; balance: string; escrowCount: number; escrowedTotal: string; untrackedCount: number; untrackedTotal: string };
+  /** null until the platform has funded the new donor's account and set its trust line. */
+  ledger: { address: string; balance: string; escrowCount: number; escrowedTotal: string; untrackedCount: number; untrackedTotal: string } | null;
 }
 
 interface Allocation {
@@ -52,11 +55,30 @@ export function DonorView({ config, orgId }: { config: AppConfig; orgId: string 
   const unit = config.token.displayName;
 
   const dbEscrowed = (s?.contributions ?? []).reduce((t, c) => t + n(c.locked) + n(c.unclaimed_expired), 0);
-  const ledgerTracked = s ? n(s.ledger.escrowedTotal) - n(s.ledger.untrackedTotal) : 0;
+  const ledgerTracked = s?.ledger ? n(s.ledger.escrowedTotal) - n(s.ledger.untrackedTotal) : 0;
   const matches = Math.abs(dbEscrowed - ledgerTracked) < 1e-9;
+  if (s && !s.ledger) {
+    return (
+      <section className="panel">
+        <h2>{s.org.name}</h2>
+        <p>団体の XRPL 口座を準備しています（手数料用の XRP の送付と、{unit} の受け取り設定）。数秒で終わります。</p>
+        <p className="muted small">
+          口座 <code>{s.org.xrpl_address}</code>
+        </p>
+        <ErrorLine error={summary.error} />
+      </section>
+    );
+  }
   return (
     <>
-      {s && (
+      {s?.ledger && (
+        <section className="panel">
+          <p className="small">
+            団体の口座 <code>{s.org.xrpl_address}</code>　拠出に使う {unit} は、この口座に送ってください。個人からの寄付もこの口座に届きます。
+          </p>
+        </section>
+      )}
+      {s?.ledger && (
         <div className="ledger-check panel">
           <span className={matches ? 'ok' : 'warn'}>{matches ? '台帳と一致' : '台帳と差異あり（処理中の取引を含む可能性）'}</span>
           <span className="muted small">
@@ -70,7 +92,7 @@ export function DonorView({ config, orgId }: { config: AppConfig; orgId: string 
           )}
         </div>
       )}
-      {s && (
+      {s?.ledger && (
         <JoinProgramme orgId={orgId} unit={unit} joined={s.contributions.map((c) => c.programme_id)} balance={s.ledger.balance} onJoined={summary.refresh} />
       )}
       {s &&
@@ -97,6 +119,7 @@ export function DonorView({ config, orgId }: { config: AppConfig; orgId: string 
               <p className="muted small">
                 返還済み累計 {fmtAmount(c.reverted)} {unit}
                 （未割当に戻り再利用可）
+                {c.gift_count > 0 && `。拠出額のうち個人からの寄付 ${c.gift_count}件 ${fmtAmount(c.gift_total)} ${unit}`}
               </p>
               <PolicySummary policy={c.policy} version={c.policy_version} unit={unit} />
               <PolicyEditor key={`${c.id}-${c.policy_version}`} orgId={orgId} contributionId={c.id} policy={c.policy} onSaved={summary.refresh} />
@@ -308,7 +331,7 @@ function JoinForm({ orgId, unit, balance, programme, onJoined }: { orgId: string
           <input inputMode="decimal" value={f.budget} onChange={set('budget')} placeholder="0.2" />
           <small className="muted">
             口座残高 {fmtAmount(balance)}
-            。ほかの支援で使う予定の分を除いた額まで
+            。ほかの支援で使う予定の分を除いた額まで。0 にして、個人からの寄付だけで始めることもできます
           </small>
         </label>
         <label>

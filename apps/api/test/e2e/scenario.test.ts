@@ -3,6 +3,7 @@
  * Requires a freshly seeded aid DB (`make test-e2e` does the reset).
  */
 import { describe, expect, it, beforeAll } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { Client, Wallet } from 'xrpl';
 import { sign } from 'ripple-keypairs';
 import { scaled } from '../../src/db/demo-scale.js';
@@ -11,7 +12,7 @@ const API = `http://localhost:${process.env.API_PORT}`;
 const GOV = process.env.MOCKGOV_URL!;
 const PROGRAMME = 'prog-flood-2026';
 
-interface Config { wsUrl: string; token: { currency: string; issuer: string } }
+interface Config { network: string; wsUrl: string; token: { currency: string; issuer: string }; giftMemoType: string }
 let config: Config;
 let xrpl: Client;
 
@@ -71,6 +72,36 @@ async function tokenBalance(address: string): Promise<number> {
 }
 
 const byDonor = (outcomes: any[]) => Object.fromEntries(outcomes.map((o) => [o.contributionId, o]));
+const hex = (s: string) => Buffer.from(s, 'utf8').toString('hex').toUpperCase();
+let mk02Token: string; // 2001-0001's session, reused by the gift scenario
+
+/**
+ * A private individual's wallet holding `value` of the token. Local: the test faucet endpoint. Testnet: XRP from
+ * the public faucet, and test RLUSD (which we cannot issue) moved from the city donor, as the PoC test does.
+ */
+async function fundedGiver(value: string): Promise<Wallet> {
+  if (config.network === 'local') {
+    const giver = Wallet.generate();
+    expect((await api('/api/give/test-funds', { method: 'POST', body: JSON.stringify({ address: giver.address, asset: 'xrp' }) })).status).toBe(200);
+    await until(() => xrpl.request({ command: 'account_info', account: giver.address, ledger_index: 'validated' }).then(() => true, () => false), Boolean);
+    await trustLine(giver);
+    expect((await api('/api/give/test-funds', { method: 'POST', body: JSON.stringify({ address: giver.address, asset: 'token' }) })).status).toBe(200);
+    await until(() => tokenBalance(giver.address), (b) => b >= Number(value));
+    return giver;
+  }
+  const { wallet: giver } = await xrpl.fundWallet();
+  await trustLine(giver);
+  const state = JSON.parse(readFileSync(process.env.XRPL_STATE_FILE!, 'utf8'));
+  const city = Wallet.fromSeed(state.accounts.donor_city.seed);
+  const r = await xrpl.submitAndWait({ TransactionType: 'Payment', Account: city.address, Destination: giver.address, Amount: { currency: config.token.currency, issuer: config.token.issuer, value } }, { wallet: city });
+  expect((r.result.meta as { TransactionResult: string }).TransactionResult).toBe('tesSUCCESS');
+  return giver;
+}
+
+async function trustLine(w: Wallet) {
+  const r = await xrpl.submitAndWait({ TransactionType: 'TrustSet', Account: w.address, LimitAmount: { currency: config.token.currency, issuer: config.token.issuer, value: '100000' } }, { wallet: w });
+  expect((r.result.meta as { TransactionResult: string }).TransactionResult).toBe('tesSUCCESS');
+}
 
 beforeAll(async () => {
   config = (await api<Config>('/api/config')).body;
@@ -159,6 +190,7 @@ describe('multi-donor flood relief on XRPL', () => {
 
   it('applies zone-specific donor conditions (MK-02: city + prefecture, not nation)', async () => {
     const { token } = await onboard('2001-0001');
+    mk02Token = token;
     const { body } = await api('/api/beneficiary/apply/' + PROGRAMME, { method: 'POST', token });
     const o = byDonor(body);
     expect(o['contrib-city']).toMatchObject({ status: 'allocated', amount: scaled('1') });
@@ -205,4 +237,68 @@ describe('multi-donor flood relief on XRPL', () => {
     const { body: donorAfter } = await api('/api/donors/org-nation');
     expect(Number(donorAfter.contributions[0].available)).toBe(Number(donorBefore.contributions[0].available));
   }, 240_000);
+
+  it('registers a new donor, funds it from an individual gift, and pays a beneficiary from it', async () => {
+    const reg = await api('/api/donors', { method: 'POST', body: JSON.stringify({ name: `e2e 基金 ${Date.now()}` }) });
+    expect(reg.status, JSON.stringify(reg.body)).toBe(200);
+    const org = reg.body as { id: string; xrpl_address: string };
+    // The worker funds the account (operator), then the donor's own key sets its trust line.
+    await until(() => api<any[]>('/api/donors'), (r) => Boolean(r.body.find((d) => d.id === org.id)?.xrpl_ready_at));
+
+    // Joins with nothing of its own: the budget will come from gifts.
+    const policy = { name: 'e2e 見舞金', purpose: '食料・水', eligibility: { min_damage_score: 0.3 }, grant: { base_amount: scaled('1') }, claim_ttl_seconds: 600 };
+    const joined = await api('/api/contributions', { method: 'POST', org: org.id, body: JSON.stringify({ programmeId: PROGRAMME, budget: '0', policy }) });
+    expect(joined.status, JSON.stringify(joined.body)).toBe(200);
+    const contributionId = joined.body.id as string;
+
+    // No budget yet: the MK-02 household (cap not reached) gets nothing from this donor.
+    const before = byDonor((await api('/api/beneficiary/apply/' + PROGRAMME, { method: 'POST', token: mk02Token })).body);
+    expect(before[contributionId].status).toBe('budget_exhausted');
+
+    const giver = await fundedGiver(scaled('2'));
+    const pay = await xrpl.submitAndWait(
+      {
+        TransactionType: 'Payment',
+        Account: giver.address,
+        Destination: org.xrpl_address,
+        Amount: { currency: config.token.currency, issuer: config.token.issuer, value: scaled('2') },
+        Memos: [{ Memo: { MemoType: hex(config.giftMemoType), MemoData: hex(contributionId) } }],
+      },
+      { wallet: giver },
+    );
+    expect((pay.result.meta as { TransactionResult: string }).TransactionResult).toBe('tesSUCCESS');
+    const gift = await api('/api/gifts', { method: 'POST', body: JSON.stringify({ txHash: pay.result.hash }) });
+    expect(gift.body).toMatchObject({ contributionId, amount: scaled('2'), duplicate: false });
+    // Registering the same payment again changes nothing.
+    expect((await api('/api/gifts', { method: 'POST', body: JSON.stringify({ txHash: pay.result.hash }) })).body.duplicate).toBe(true);
+    const { body: donor } = await api(`/api/donors/${org.id}`);
+    expect(Number(donor.contributions[0].budget)).toBeCloseTo(Number(scaled('2')), 9);
+    expect(Number(donor.ledger.balance)).toBeCloseTo(Number(scaled('2')), 9);
+
+    // The gift now funds an escrow from the new donor's own account, claimed like any other.
+    const after = byDonor((await api('/api/beneficiary/apply/' + PROGRAMME, { method: 'POST', token: mk02Token })).body);
+    expect(after[contributionId]).toMatchObject({ status: 'allocated', amount: scaled('1') });
+    const mine = (r: { body: any[] }) => r.body.find((a) => a.contribution_id === contributionId);
+    const locked = await until(() => api<any[]>('/api/beneficiary/allocations', { token: mk02Token }), (r) => mine(r)?.state === 'locked');
+    expect(mine(locked).escrow_owner).toBe(org.xrpl_address);
+    await api('/api/beneficiary/claim', { method: 'POST', token: mk02Token, body: JSON.stringify({ allocationIds: [mine(locked).id] }) });
+    const done = await until(() => api<any[]>('/api/beneficiary/allocations', { token: mk02Token }), (r) => mine(r)?.state === 'disbursed');
+    expect((await api(`/api/audit/allocations/${mine(done).id}/verify`)).body.consistent).toBe(true);
+
+    // The giver sees the gift and where the pot it joined stands.
+    const { body: view } = await api(`/api/gifts?giver=${giver.address}`);
+    expect(view.gifts).toHaveLength(1);
+    expect(Number(view.contributions[0].disbursed)).toBeCloseTo(Number(scaled('1')), 9);
+  }, 180_000);
+
+  it('refuses a payment that does not name a contribution', async () => {
+    const giver = await fundedGiver(scaled('1'));
+    const { body: targets } = await api<any[]>('/api/gifts/targets');
+    const pay = await xrpl.submitAndWait(
+      { TransactionType: 'Payment', Account: giver.address, Destination: targets[0].donor_address, Amount: { currency: config.token.currency, issuer: config.token.issuer, value: scaled('1') } },
+      { wallet: giver },
+    );
+    const r = await api('/api/gifts', { method: 'POST', body: JSON.stringify({ txHash: pay.result.hash }) });
+    expect(r.status).toBe(409);
+  }, 120_000);
 });

@@ -188,7 +188,7 @@ function DonorTotals({ donorIds }: { donorIds: string[] }) {
     () =>
       Promise.all(
         donorIds.map((id) =>
-          api<{ org: { name: string }; contributions: Record<string, string>[]; ledger: { balance: string; escrowedTotal: string } }>(`/api/donors/${id}`),
+          api<{ org: { name: string }; contributions: Record<string, string>[]; ledger: { balance: string; escrowedTotal: string } | null }>(`/api/donors/${id}`),
         ),
       ),
     3000,
@@ -220,7 +220,7 @@ function DonorTotals({ donorIds }: { donorIds: string[] }) {
               <td className="num">{fmtAmount(c.disbursed!)}</td>
               <td className="num">{fmtAmount(c.reverted!)}</td>
               <td className="num">
-                {fmtAmount(d.ledger.balance)} / {fmtAmount(d.ledger.escrowedTotal)}
+                {d.ledger ? `${fmtAmount(d.ledger.balance)} / ${fmtAmount(d.ledger.escrowedTotal)}` : '口座を準備中'}
               </td>
             </tr>
           )),

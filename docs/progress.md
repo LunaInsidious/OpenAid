@@ -20,13 +20,16 @@
 | 監査: 割当ごとの DB と台帳の突合（全件一致）、ドナー画面での台帳残高・Escrow 合計との照合 | E2E とブラウザ |
 | 公開台帳上の tx に個人情報がない（Memo は割当 UUID のみ） | ブラウザで tx の生データを確認 |
 | `make reset` → `make up` でゼロから再現できる | 実施済み |
+| 支援団体の新規登録（口座の作成・XRP の送付・Trust Line を Worker が実行）、拠出額 0 での参加 | E2E とブラウザ |
+| 個人の寄付: ブラウザで署名した Payment（Memo は拠出 ID のみ）を台帳で確認して拠出額に加える。二重登録で増えない、Memo なし・宛先違いは拒否 | E2E とブラウザ |
+| 個人の寄付だけで予算を持つ団体の Escrow から、被災者に給付される | E2E |
 | **公開 Testnet**（自前の Mock RLUSD 発行者、通貨コード `MockRLUSD`）で同じシナリオが動く | `make up NETWORK=testnet` → `make test-e2e NETWORK=testnet` で 10 件すべて成功（約 4 分 20 秒）。**公式のテスト RLUSD（`rpcFL7…`）に切り替えた後は未実施** |
 | 公式のテスト RLUSD 発行者 `rpcFL7…` の Escrow 許可（`allowTrustLineLocking` ON） | `verify-token-escrow-permission.ts testnet rpcFL7…` が `tecINSUFFICIENT_FUNDS`（許可チェックは通過）。D-01 |
 | 被害評価の河川信号に気象庁 指定河川洪水予報の実電文を使う | `jma.test.ts`（警戒レベルの読み取り、窓内の最大値、Name と Code の食い違いの拒否） |
 
 ## 実行したテスト（最新）
 - `make test`（2026-12-09）: api の単体テスト 16 件（Policy・Damage Oracle 10 件、気象庁電文 6 件）、xrpl の単体テスト 3 件 → すべて成功
-- `make test-e2e`: Token Escrow PoC 2 件と E2E シナリオ 8 件 → すべて成功（実 rippled に対して、約 60 秒）
+- `make test-e2e`（2026-12-10、ローカル台帳、倍率 1）: Token Escrow PoC 2 件と E2E シナリオ 10 件 → すべて成功
 
 ## 発見して修正した問題
 - Trust Line トークンの Escrow には `locked_balance` がない（MPT だけの概念）。Create 時にドナー残高から差し引かれる。テストの前提を修正した。
@@ -38,7 +41,8 @@
 - 運営による災害登録（地区・連携河川・被害受付件数・雨量の入力 → 気象庁電文の取り込み → 被害評価）、支援プロジェクトの作成、支援団体の参加・追加拠出（`services/setup.ts`）。E2E シナリオは seed 済みのプロジェクトを使っており、この流れは通っていない
 
 ## 既知の問題と制約
-- ドナーと Operator の鍵はローカルのテスト鍵で、Worker が自動署名する（D-03）。
+- ドナーと Operator の鍵はローカルのテスト鍵で、Worker が自動署名する（D-03）。新規登録した団体の鍵は DB（`organizations.xrpl_seed`）に平文で置いている。
+- 団体の新規登録は誰でもできる（認証なし）。登録のたびに Operator が XRP を約 7 送る（Testnet では faucet で補充）。
 - 被災者のウォレット鍵は localStorage に保存している。復旧手段はない。
 - ロール切替は簡易認証。ドナー API は `x-demo-org` ヘッダを見るだけで、詐称できる。そのため API と Mock Government は 127.0.0.1 にだけバインドする（他のマシンから届かない）。サーバとして公開する前に、組織認証（OIDC / API キー）の実装が必要。
 - 常駐の Indexer（subscribe / account_tx の backfill）はない。DB と台帳の不整合は検出・表示するが、自動修復はしない。

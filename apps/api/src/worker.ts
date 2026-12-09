@@ -6,20 +6,26 @@
  * Restart-safe: a job whose blob was persisted is always settled by hash, never re-sent blindly.
  */
 import { PermanentSubmitError, buildEscrowCancel, buildEscrowCreate, buildEscrowFinish, type FinalResult } from '@openaid/xrpl';
-import type { SubmittableTransaction } from 'xrpl';
-import { xrpToDrops } from 'xrpl';
+import type { Amount, SubmittableTransaction } from 'xrpl';
+import { Wallet, xrpToDrops } from 'xrpl';
 import { sql, type Tx } from './db/client.js';
 import { audit } from './services/audit.js';
 import { connectXrpl } from './xrpl.js';
 
 const WORKER_LOCK_ID = 4_242_001;
 const TICK_MS = 1000;
+// XRP a registered donor gets: account reserve plus owner reserves for its trust line and this many open escrows.
+const DONOR_ESCROW_HEADROOM = 25;
+const TRUST_LIMIT = '1000000000';
 
 interface Job {
   id: string;
   allocation_id: string | null;
   beneficiary_id: string | null;
-  kind: 'escrow_create' | 'escrow_finish' | 'escrow_cancel' | 'activate_wallet';
+  org_id: string | null;
+  kind: 'escrow_create' | 'escrow_finish' | 'escrow_cancel' | 'activate_wallet' | 'activate_donor' | 'donor_trust_set' | 'test_funds';
+  destination: string | null;
+  amount: Amount | null;
   status: 'queued' | 'submitted';
   signer: string;
   tx_hash: string | null;
@@ -90,7 +96,7 @@ async function sendQueued() {
   for (const job of jobs) {
     if (busySigners.has(job.signer)) continue;
     busySigners.add(job.signer);
-    const wallet = rt.wallet(job.signer);
+    const wallet = await signerWallet(job.signer);
     const { tx, cancelAfterUnix } = await buildTx(job, wallet.address);
     const signed = await rt.gw.prepare(wallet, tx);
     await sql.begin(async (t) => {
@@ -112,7 +118,27 @@ async function sendQueued() {
   }
 }
 
+/** Bootstrapped accounts live in the state file; donors registered at runtime keep their test key in the DB. */
+async function signerWallet(alias: string): Promise<Wallet> {
+  if (rt.state.accounts[alias]) return rt.wallet(alias);
+  const [o] = await sql<{ xrpl_seed: string | null }[]>`SELECT xrpl_seed FROM organizations WHERE xrpl_alias = ${alias}`;
+  if (!o?.xrpl_seed) throw new Error(`no key for signer '${alias}'`);
+  return Wallet.fromSeed(o.xrpl_seed);
+}
+
 async function buildTx(job: Job, signerAddress: string): Promise<{ tx: SubmittableTransaction; cancelAfterUnix?: number }> {
+  if (job.kind === 'activate_donor') {
+    const [o] = await sql<{ xrpl_address: string }[]>`SELECT xrpl_address FROM organizations WHERE id = ${job.org_id}`;
+    const xrp = await rt.gw.activationXrp(1 + DONOR_ESCROW_HEADROOM);
+    return { tx: { TransactionType: 'Payment', Account: signerAddress, Destination: o!.xrpl_address, Amount: xrpToDrops(xrp) } };
+  }
+  if (job.kind === 'donor_trust_set') {
+    const { currency, issuer } = rt.state.token;
+    return { tx: { TransactionType: 'TrustSet', Account: signerAddress, LimitAmount: { currency, issuer, value: TRUST_LIMIT } } };
+  }
+  if (job.kind === 'test_funds') {
+    return { tx: { TransactionType: 'Payment', Account: signerAddress, Destination: job.destination!, Amount: job.amount! } };
+  }
   if (job.kind === 'activate_wallet') {
     const [b] = await sql<{ wallet_address: string }[]>`SELECT wallet_address FROM beneficiaries WHERE id = ${job.beneficiary_id}`;
     // Reserve for the account + 1 trust line, plus fee headroom for the beneficiary's own TrustSet.
@@ -148,11 +174,23 @@ async function applyResult(tx: Tx, job: Job, r: Exclude<FinalResult, { status: '
   await tx`UPDATE xrpl_jobs SET status = ${ok ? 'succeeded' : 'failed'}, result_code = ${ok ? 'tesSUCCESS' : r.code},
              ledger_index = ${r.ledgerIndex}, updated_at = now() WHERE id = ${job.id}`;
   console.log(`job ${job.id} ${job.kind} ${ok ? 'tesSUCCESS' : r.code} ${r.hash}`);
-  await audit(tx, 'worker', `xrpl.${job.kind}.${ok ? 'succeeded' : 'failed'}`, job.allocation_id ?? job.beneficiary_id, { hash: r.hash, code: ok ? 'tesSUCCESS' : r.code });
+  await audit(tx, 'worker', `xrpl.${job.kind}.${ok ? 'succeeded' : 'failed'}`, job.allocation_id ?? job.beneficiary_id ?? job.org_id ?? job.destination, { hash: r.hash, code: ok ? 'tesSUCCESS' : r.code });
 
   switch (job.kind) {
     case 'activate_wallet':
       if (ok) await tx`UPDATE beneficiaries SET wallet_activated_at = now() WHERE id = ${job.beneficiary_id}`;
+      return;
+    case 'activate_donor':
+      // The trust line needs the funded account, so it is queued only now, signed by the donor itself.
+      if (ok) {
+        const [o] = await tx<{ xrpl_alias: string }[]>`SELECT xrpl_alias FROM organizations WHERE id = ${job.org_id}`;
+        await tx`INSERT INTO xrpl_jobs (org_id, kind, status, signer) VALUES (${job.org_id}, 'donor_trust_set', 'queued', ${o!.xrpl_alias})`;
+      }
+      return;
+    case 'donor_trust_set':
+      if (ok) await tx`UPDATE organizations SET xrpl_ready_at = now() WHERE id = ${job.org_id}`;
+      return;
+    case 'test_funds':
       return;
     case 'escrow_create':
       if (ok) await tx`UPDATE allocations SET state = 'locked', updated_at = now() WHERE id = ${job.allocation_id}`;

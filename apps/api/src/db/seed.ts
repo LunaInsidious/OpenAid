@@ -25,9 +25,9 @@ const orgs = [
 ];
 for (const o of orgs) {
   await sql`
-    INSERT INTO organizations (id, name, roles, xrpl_alias, xrpl_address)
-    VALUES (${o.id}, ${o.name}, ${o.roles}, ${o.alias}, ${o.alias ? addr(o.alias) : null})
-    ON CONFLICT (id) DO UPDATE SET xrpl_address = EXCLUDED.xrpl_address`; // address changes after an XRPL reset
+    INSERT INTO organizations (id, name, roles, xrpl_alias, xrpl_address, xrpl_ready_at)
+    VALUES (${o.id}, ${o.name}, ${o.roles}, ${o.alias}, ${o.alias ? addr(o.alias) : null}, ${o.alias ? new Date() : null})
+    ON CONFLICT (id) DO UPDATE SET xrpl_address = EXCLUDED.xrpl_address, xrpl_ready_at = EXCLUDED.xrpl_ready_at`; // bootstrap funded it; address changes after an XRPL reset
 }
 
 const zones = [

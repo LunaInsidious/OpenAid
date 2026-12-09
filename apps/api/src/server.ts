@@ -13,6 +13,9 @@ import { addBudget, createDisaster, createProgramme, joinProgramme, SetupError }
 import { audit } from './services/audit.js';
 import { IdentityError, beneficiaryForToken, bindWallet, createSession, issueWalletChallenge } from './services/identity.js';
 import { donorLedgerView, reconcileAllocation } from './services/ledger.js';
+import { contributionSummaries, registerDonor } from './services/donors.js';
+import { GIFT_MEMO_TYPE, GiftError, giftTargets, giftsOf, recordGift } from './services/gifts.js';
+import { isValidClassicAddress, xrpToDrops } from 'xrpl';
 import { connectXrpl } from './xrpl.js';
 
 const rt = await connectXrpl();
@@ -21,7 +24,7 @@ app.use('/api/*', cors({ origin: requireEnv('WEB_ORIGIN'), allowHeaders: ['conte
 
 app.onError((err, c) => {
   if (err instanceof IdentityError) return c.json({ error: err.message }, 401);
-  if (err instanceof AllocationError || err instanceof SetupError) return c.json({ error: err.message }, 409);
+  if (err instanceof AllocationError || err instanceof SetupError || err instanceof GiftError) return c.json({ error: err.message }, 409);
   if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
   console.error(err);
   return c.json({ error: 'internal error' }, 500);
@@ -34,6 +37,7 @@ app.get('/api/config', (c) =>
     token: rt.state.token,
     operator: rt.state.accounts.operator?.address,
     mockGovUrl: requireEnv('MOCKGOV_URL'),
+    giftMemoType: GIFT_MEMO_TYPE,
   }),
 );
 
@@ -142,7 +146,12 @@ async function actingOrg(c: Context, role: 'coordinator' | 'donor') {
 
 async function ledgerBalance(address: string) {
   const { token } = rt.state;
-  const lines = await rt.gw.client.request({ command: 'account_lines', account: address, peer: token.issuer, ledger_index: 'validated' });
+  const lines = await rt.gw.client
+    .request({ command: 'account_lines', account: address, peer: token.issuer, ledger_index: 'validated' })
+    .catch((err: { data?: { error?: string } }) => {
+      if (err.data?.error === 'actNotFound') throw new SetupError('donor account is still being set up on the ledger');
+      throw err;
+    });
   const line = lines.result.lines.find((l) => l.currency === token.currency);
   if (!line) throw new SetupError(`donor account has no ${token.displayName} trust line`);
   return line.balance;
@@ -188,28 +197,21 @@ app.post('/api/contributions/:id/budget', async (c) => {
 
 // ---------- Donor ----------
 
-app.get('/api/donors', async (c) => c.json(await sql`SELECT id, name, roles, xrpl_address FROM organizations WHERE 'donor' = ANY(roles) ORDER BY id`));
+app.get('/api/donors', async (c) =>
+  c.json(await sql`SELECT id, name, roles, xrpl_address, xrpl_ready_at FROM organizations WHERE 'donor' = ANY(roles) ORDER BY xrpl_ready_at NULLS LAST, id`),
+);
+
+// Demo sign-up: anyone may register a donor organisation (no organisation auth yet, see README).
+app.post('/api/donors', async (c) => c.json(await registerDonor(sql, await c.req.json())));
 
 app.get('/api/donors/:orgId', async (c) => {
   const orgId = c.req.param('orgId');
-  const [org] = await sql<{ id: string; name: string; xrpl_address: string }[]>`SELECT id, name, xrpl_address FROM organizations WHERE id = ${orgId}`;
+  const [org] = await sql<{ id: string; name: string; xrpl_address: string; xrpl_ready_at: Date | null }[]>`
+    SELECT id, name, xrpl_address, xrpl_ready_at FROM organizations WHERE id = ${orgId}`;
   if (!org) throw new HTTPException(404, { message: 'unknown donor' });
-  const contributions = await sql`
-    SELECT c.id, c.programme_id, p.name AS programme_name, c.budget, c.policy_version, pv.policy,
-      coalesce(sum(a.amount) FILTER (WHERE a.state IN ('reserved','locking')), 0) AS reserved,
-      coalesce(sum(a.amount) FILTER (WHERE a.state IN ('locked','disbursing','expired','reverting')), 0) AS locked,
-      coalesce(sum(a.amount) FILTER (WHERE a.state = 'disbursed'), 0) AS disbursed,
-      coalesce(sum(a.amount) FILTER (WHERE a.state = 'reverted'), 0) AS reverted,
-      coalesce(sum(a.amount) FILTER (WHERE a.state = 'expired'), 0) AS unclaimed_expired,
-      c.budget - coalesce(sum(a.amount) FILTER (WHERE a.state NOT IN ('failed','reverted')), 0) AS available
-    FROM contributions c
-    JOIN policy_versions pv ON pv.contribution_id = c.id AND pv.version = c.policy_version
-    JOIN programmes p ON p.id = c.programme_id
-    LEFT JOIN allocations a ON a.contribution_id = c.id
-    WHERE c.donor_org_id = ${orgId}
-    GROUP BY c.id, p.name, p.opens_at, pv.policy
-    ORDER BY p.opens_at DESC`;
-  const ledger = await donorLedgerView(rt, sql, org.xrpl_address);
+  const contributions = await contributionSummaries(sql, sql`c.donor_org_id = ${orgId}`);
+  // A newly registered donor's account does not exist on the ledger until the worker has funded it.
+  const ledger = org.xrpl_ready_at ? await donorLedgerView(rt, sql, org.xrpl_address) : null;
   return c.json({ org, contributions, ledger });
 });
 
@@ -235,6 +237,49 @@ app.put('/api/contributions/:id/policy', async (c) => {
 app.get('/api/contributions/:id/policies', async (c) =>
   c.json(await sql`SELECT version, policy, created_at FROM policy_versions WHERE contribution_id = ${c.req.param('id')} ORDER BY version DESC`),
 );
+
+// ---------- Individual givers ----------
+
+app.get('/api/gifts/targets', async (c) => c.json(await giftTargets(sql)));
+
+/** Register a gift by the hash of the validated Payment that made it. Idempotent. */
+app.post('/api/gifts', async (c) => {
+  const { txHash } = await c.req.json<{ txHash?: unknown }>();
+  return c.json(await recordGift(rt, sql, txHash));
+});
+
+app.get('/api/gifts', async (c) => {
+  const giver = c.req.query('giver') ?? '';
+  if (!isValidClassicAddress(giver)) throw new HTTPException(400, { message: 'giver must be an XRPL address' });
+  return c.json(await giftsOf(sql, giver));
+});
+
+/**
+ * Local ledger only: give a giver's new wallet some XRP (operator) and, once its trust line exists, some
+ * Mock RLUSD (issuer), so the gift flow can be tried without a faucet. Queued for the worker, once per address.
+ */
+app.post('/api/give/test-funds', async (c) => {
+  if (rt.state.network !== 'local' || !rt.state.accounts.issuer) throw new HTTPException(404, { message: 'test funds exist on the local ledger only' });
+  const { address, asset } = await c.req.json<{ address?: string; asset?: 'xrp' | 'token' }>();
+  if (!address || !isValidClassicAddress(address)) throw new HTTPException(400, { message: 'address must be an XRPL address' });
+  let signer: string;
+  let amount: unknown;
+  if (asset === 'xrp') {
+    signer = 'operator';
+    amount = xrpToDrops(Number(await rt.gw.activationXrp(1)) + 10); // reserve + trust line, plus fees
+  } else if (asset === 'token') {
+    const lines = await rt.gw.client.request({ command: 'account_lines', account: address, peer: rt.state.token.issuer, ledger_index: 'validated' });
+    if (!lines.result.lines.some((l) => l.currency === rt.state.token.currency)) throw new GiftError('set the trust line first');
+    signer = 'issuer';
+    amount = { currency: rt.state.token.currency, issuer: rt.state.token.issuer, value: '100' };
+  } else {
+    throw new HTTPException(400, { message: "asset must be 'xrp' or 'token'" });
+  }
+  const queued = await sql`INSERT INTO xrpl_jobs (kind, status, signer, destination, amount)
+                           VALUES ('test_funds', 'queued', ${signer}, ${address}, ${sql.json(amount as never)})
+                           ON CONFLICT DO NOTHING RETURNING id`;
+  return c.json({ queued: queued.length > 0 });
+});
 
 // ---------- Auditor / public ----------
 

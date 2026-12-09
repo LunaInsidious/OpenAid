@@ -9,6 +9,7 @@ export interface AppConfig {
   token: { currency: string; issuer: string; displayName: string };
   operator: string;
   mockGovUrl: string;
+  giftMemoType: string;
 }
 
 export class ApiError extends Error {
