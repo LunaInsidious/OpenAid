@@ -278,31 +278,31 @@ function Pledge({ orgId, unit, balance, pledge, onChanged }: { orgId: string; un
   return (
     <section className="panel">
       <h2>
-        事前の約束
+        自動参加
         <Help>
-          災害の前に、出す額と給付条件を決めておきます。運営が支援プロジェクトを作ると、この条件でその場で参加します。参加のたびに口座残高で額を確かめ、足りなければその支援には参加しません。
+          出す額と給付条件を先に決めておくと、運営が支援プロジェクトを作った時点でこの条件で参加します。参加のたびに口座残高を確かめ、足りなければその支援には参加しません。
         </Help>
       </h2>
       {pledge ? (
         <>
           <p>
-            新しい支援ごとに <strong>{fmtAmount(pledge.budget)} {unit}</strong> を出す約束をしています。
+            新しい支援に 1 件あたり <strong>{fmtAmount(pledge.budget)} {unit}</strong> で自動参加します。
           </p>
           <PolicySummary policy={pledge.policy} unit={unit} />
         </>
       ) : (
-        <p className="muted">約束はありません。支援が始まるたびに、下の「参加を募集している支援」から参加します。</p>
+        <p className="muted">自動参加は設定していません。支援が始まったら、下の「参加を募集している支援」から参加してください。</p>
       )}
       <div className="inline-form">
         <button aria-expanded={editing} onClick={() => setEditing(!editing)}>
-          {editing ? '閉じる' : pledge ? '約束を変える' : '事前に約束する'}
+          {editing ? '閉じる' : pledge ? '設定を変える' : '自動参加を設定する'}
         </button>
-        {pledge && <button onClick={() => void cancel()}>約束を取り消す</button>}
+        {pledge && <button onClick={() => void cancel()}>自動参加をやめる</button>}
       </div>
       {editing && (
         <PolicyForm
-          title="事前の約束"
-          submitLabel="約束する"
+          title="自動参加の設定"
+          submitLabel="設定する"
           unit={unit}
           balance={balance}
           budgetHint="新しい支援ひとつごとに出す額です。参加するときに、ほかの支援で使う予定の分を除いた残高で確かめます。"

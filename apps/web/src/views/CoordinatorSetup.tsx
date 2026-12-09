@@ -177,13 +177,13 @@ export function Programmes({ orgId, disaster }: { orgId: string; disaster: Disas
       {pledged && (
         <p className="small">
           {pledged.some((o) => o.joined)
-            ? `事前の約束により参加しました: ${pledged.filter((o) => o.joined).map((o) => nameOf(o.orgId)).join('、')}`
-            : '事前に約束している支援団体はありませんでした。'}
+            ? `自動参加した団体: ${pledged.filter((o) => o.joined).map((o) => nameOf(o.orgId)).join('、')}`
+            : '自動参加を設定している団体はありませんでした。'}
           {pledged.some((o) => !o.joined) && (
             <span className="muted">
               {' '}
               参加できなかった団体: {pledged.filter((o) => !o.joined).map((o) => nameOf(o.orgId)).join('、')}
-              <Help>約束した額を口座残高でまかなえなかったなどの理由で、自動では参加しませんでした。その団体は画面から手で参加できます。</Help>
+              <Help>設定した額が口座残高で足りないなどの理由で、自動では参加しませんでした。その団体は画面から手で参加できます。</Help>
             </span>
           )}
         </p>
