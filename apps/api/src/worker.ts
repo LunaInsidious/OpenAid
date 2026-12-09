@@ -12,6 +12,7 @@ import type { Amount, SubmittableTransaction } from 'xrpl';
 import { decode, type Wallet, xrpToDrops } from 'xrpl';
 import { sql, type Tx } from './db/client.js';
 import { audit } from './services/audit.js';
+import { DECISION_MEMO_TYPE, decisionDigest } from './services/decisionDigest.js';
 import { connectXrpl } from './xrpl.js';
 
 const WORKER_LOCK_ID = 4_242_001;
@@ -218,8 +219,12 @@ async function buildTx(job: Job): Promise<SubmittableTransaction> {
       value: a.amount,
       condition: a.condition,
       cancelAfterUnix: (await rt.gw.validatedCloseTimeUnix()) + a.decision.claim_ttl_seconds,
-      // Opaque allocation id only: no personal data on the public ledger.
-      memo: { type: 'openaid/allocation', data: a.id },
+      // Opaque id and a digest only: no personal data on the public ledger. The digest fixes the decision
+      // (policy, damage assessment, amount breakdown) at the moment the funds are locked.
+      memos: [
+        { type: 'openaid/allocation', data: a.id },
+        { type: DECISION_MEMO_TYPE, data: (await decisionDigest(sql, a.id))! },
+      ],
     });
   }
   if (a.escrow_sequence === null) throw new Error(`job ${job.id}: escrow sequence unknown`);

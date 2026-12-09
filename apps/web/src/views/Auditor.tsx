@@ -25,6 +25,7 @@ interface Verify {
   dbState: string;
   escrow: { exists: boolean; amount?: string; destination?: string };
   txs: Record<string, { result: string; validated: boolean } | null>;
+  decision: { ledgerDigest: string | null; dbDigest: string | null; matches: boolean };
 }
 
 export function AuditorView() {
@@ -83,7 +84,10 @@ export function AuditorView() {
               </th>
               <th>給付の根拠</th>
               <th>台帳の記録</th>
-              <th>台帳との一致</th>
+              <th>
+                台帳との一致
+                <Help>Escrow の有無と取引結果に加えて、給付の根拠（被害判定・条件・金額の内訳）を照らします。根拠のハッシュは資金を拘束した取引の Memo に入っているので、あとで DB の根拠を書き換えると「改変あり」になります。</Help>
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -136,6 +140,11 @@ export function AuditorView() {
                       <span className={v.consistent ? 'ok' : v.consistent === false ? 'error' : 'muted'} title={JSON.stringify(v, null, 2)}>
                         {v.consistent ? '一致' : v.consistent === false ? '不一致' : '確定待ち'}
                         <div className="muted small">台帳の Escrow {v.escrow.exists ? 'あり' : 'なし'}</div>
+                        {v.txs.create && (
+                          <div className={v.decision.matches ? 'muted small' : 'error small'}>
+                            判定の記録 {v.decision.matches ? '一致' : v.decision.ledgerDigest ? '改変あり' : '台帳になし'}
+                          </div>
+                        )}
                       </span>
                     )}
                   </td>

@@ -2,6 +2,7 @@
  * End-to-end scenario against the running stack (mock-gov, api, worker) and the REAL local rippled.
  * Requires a freshly seeded aid DB (`make test-e2e` does the reset).
  */
+import postgres from 'postgres';
 import { describe, expect, it, beforeAll } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { Client, Wallet } from 'xrpl';
@@ -214,6 +215,22 @@ describe('multi-donor flood relief on XRPL', () => {
     for (const a of done.body) {
       const { body: v } = await api(`/api/audit/allocations/${a.id}/verify`);
       expect(v.consistent, JSON.stringify(v)).toBe(true);
+    }
+
+    // The decision is fixed on the ledger by the digest in the EscrowCreate memo: editing it in the DB afterwards shows.
+    const db = postgres(process.env.AID_DATABASE_URL!, { onnotice: () => {} });
+    try {
+      const target = done.body[0].id;
+      const [orig] = await db<{ decision: unknown }[]>`SELECT decision FROM allocations WHERE id = ${target}`;
+      await db`UPDATE allocations SET decision = jsonb_set(decision, '{amount}', '"999"') WHERE id = ${target}`;
+      const { body: tampered } = await api(`/api/audit/allocations/${target}/verify`);
+      expect(tampered.consistent).toBe(false);
+      expect(tampered.decision.ledgerDigest).toMatch(/^[0-9A-F]{64}$/);
+      expect(tampered.decision.matches).toBe(false);
+      await db`UPDATE allocations SET decision = ${db.json(orig!.decision as never)} WHERE id = ${target}`;
+      expect((await api(`/api/audit/allocations/${target}/verify`)).body.consistent).toBe(true);
+    } finally {
+      await db.end();
     }
 
     // A second claim is a no-op: nothing locked remains, and the ledger would reject a re-finish anyway.

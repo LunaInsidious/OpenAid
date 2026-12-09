@@ -17,7 +17,7 @@ export function buildEscrowCreate(p: {
   value: string;
   condition: string;
   cancelAfterUnix: number;
-  memo?: { type: string; data: string };
+  memos?: { type: string; data: string }[];
 }): EscrowCreate {
   return {
     TransactionType: 'EscrowCreate',
@@ -26,7 +26,7 @@ export function buildEscrowCreate(p: {
     Amount: tokenAmount(p.token, p.value),
     Condition: p.condition,
     CancelAfter: unixToRippleTime(p.cancelAfterUnix),
-    ...(p.memo ? { Memos: [{ Memo: { MemoType: toHex(p.memo.type), MemoData: toHex(p.memo.data) } }] } : {}),
+    ...(p.memos?.length ? { Memos: p.memos.map((m) => ({ Memo: { MemoType: toHex(m.type), MemoData: toHex(m.data) } })) } : {}),
   };
 }
 

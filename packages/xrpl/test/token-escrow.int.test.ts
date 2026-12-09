@@ -46,7 +46,7 @@ async function createEscrow(value: string, ttlSeconds: number) {
       value,
       condition: cond.condition,
       cancelAfterUnix: now + ttlSeconds,
-      memo: { type: 'openaid/allocation', data: 'poc' },
+      memos: [{ type: 'openaid/allocation', data: 'poc' }],
     }),
   );
   await gw.submit(signed);

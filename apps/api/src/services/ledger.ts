@@ -2,6 +2,7 @@
 import { hashes } from 'xrpl';
 import type { Sql } from '../db/client.js';
 import type { XrplRuntime } from '../xrpl.js';
+import { DECISION_MEMO_TYPE, decisionDigest } from './decisionDigest.js';
 
 /**
  * Donor funds as the ledger sees them. Each on-ledger escrow is matched to an allocation via its
@@ -54,6 +55,7 @@ export async function reconcileAllocation(rt: XrplRuntime, sql: Sql, id: string)
     }
   }
   const txs: Record<string, { hash: string; result: string; validated: boolean } | null> = {};
+  let ledgerDigest: string | null = null;
   for (const [k, hash] of [['create', a.create_tx_hash], ['finish', a.finish_tx_hash], ['cancel', a.cancel_tx_hash]] as const) {
     if (!hash) {
       txs[k] = null;
@@ -61,7 +63,11 @@ export async function reconcileAllocation(rt: XrplRuntime, sql: Sql, id: string)
     }
     const r = await rt.gw.client.request({ command: 'tx', transaction: hash });
     txs[k] = { hash, result: (r.result.meta as { TransactionResult: string }).TransactionResult, validated: Boolean(r.result.validated) };
+    if (k === 'create') ledgerDigest = memoData(r.result, DECISION_MEMO_TYPE);
   }
+  // The decision as recorded in the DB must still hash to the digest locked into the escrow's memo.
+  const dbDigest = await decisionDigest(sql, id);
+  const decision = { ledgerDigest, dbDigest, matches: ledgerDigest !== null && ledgerDigest === dbDigest };
   const ok = (t: (typeof txs)[string]) => t?.validated === true && t.result === 'tesSUCCESS';
   const expected: Record<string, boolean> = {
     locked: escrow.exists && ok(txs.create!) && escrow.amount === trim(a.amount) && escrow.destination === a.destination,
@@ -70,7 +76,15 @@ export async function reconcileAllocation(rt: XrplRuntime, sql: Sql, id: string)
     disbursed: !escrow.exists && ok(txs.create!) && ok(txs.finish!),
     reverted: !escrow.exists && ok(txs.create!) && ok(txs.cancel!),
   };
-  return { id, dbState: a.state, escrow, txs, consistent: expected[a.state] ?? null };
+  const stateMatches = expected[a.state];
+  const consistent = stateMatches === undefined ? null : stateMatches && decision.matches;
+  return { id, dbState: a.state, escrow, txs, decision, consistent };
+}
+
+function memoData(tx: unknown, type: string): string | null {
+  const t = tx as { tx_json?: { Memos?: { Memo: { MemoType?: string; MemoData?: string } }[] }; Memos?: { Memo: { MemoType?: string; MemoData?: string } }[] };
+  const memo = (t.tx_json?.Memos ?? t.Memos ?? []).find((m) => m.Memo.MemoType && Buffer.from(m.Memo.MemoType, 'hex').toString('utf8') === type);
+  return memo?.Memo.MemoData ? Buffer.from(memo.Memo.MemoData, 'hex').toString('utf8') : null;
 }
 
 function trim(amount: string): string {
