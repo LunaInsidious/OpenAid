@@ -20,10 +20,12 @@
 | 監査: 割当ごとの DB と台帳の突合（全件一致）、ドナー画面での台帳残高・Escrow 合計との照合 | E2E とブラウザ |
 | 公開台帳上の tx に個人情報がない（Memo は割当 UUID のみ） | ブラウザで tx の生データを確認 |
 | `make reset` → `make up` でゼロから再現できる | 実施済み |
-| **公開 Testnet**（自前の Mock RLUSD 発行者、通貨コード `MockRLUSD`）で同じシナリオが動く | `make up NETWORK=testnet` → `make test-e2e NETWORK=testnet` で 10 件すべて成功（約 4 分 20 秒） |
+| **公開 Testnet**（自前の Mock RLUSD 発行者、通貨コード `MockRLUSD`）で同じシナリオが動く | `make up NETWORK=testnet` → `make test-e2e NETWORK=testnet` で 10 件すべて成功（約 4 分 20 秒）。**公式のテスト RLUSD（`rpcFL7…`）に切り替えた後は未実施** |
+| 公式のテスト RLUSD 発行者 `rpcFL7…` の Escrow 許可（`allowTrustLineLocking` ON） | `verify-token-escrow-permission.ts testnet rpcFL7…` が `tecINSUFFICIENT_FUNDS`（許可チェックは通過）。D-01 |
+| 被害評価の河川信号に気象庁 指定河川洪水予報の実電文を使う | `jma.test.ts`（警戒レベルの読み取り、窓内の最大値、Name と Code の食い違いの拒否） |
 
 ## 実行したテスト（最新）
-- `make test`: api の単体テスト 10 件、xrpl の単体テスト 3 件 → すべて成功
+- `make test`（2026-12-09）: api の単体テスト 16 件（Policy・Damage Oracle 10 件、気象庁電文 6 件）、xrpl の単体テスト 3 件 → すべて成功
 - `make test-e2e`: Token Escrow PoC 2 件と E2E シナリオ 8 件 → すべて成功（実 rippled に対して、約 60 秒）
 
 ## 発見して修正した問題
@@ -31,13 +33,17 @@
 - ローカルの準備金は 5 XRP より大きい → ウォレット有効化の額を台帳の準備金設定から算出するようにした。
 - PoC テストがアプリ用のドナーを使っていたため、台帳に DB で追跡されない Escrow が残った → ドナー画面で台帳と照合して "untracked" と表示するようにし、PoC はテストごとに専用ドナーを使うようにした。
 
+## 実装済みだが E2E 未カバー
+- 立場ごとのアプリ（`/aid` `/donor` `/coordinator` `/audit`）への UI 分割
+- 運営による災害登録（地区・連携河川・被害受付件数・雨量の入力 → 気象庁電文の取り込み → 被害評価）、支援プロジェクトの作成、支援団体の参加・追加拠出（`services/setup.ts`）。E2E シナリオは seed 済みのプロジェクトを使っており、この流れは通っていない
+
 ## 既知の問題と制約
 - ドナーと Operator の鍵はローカルのテスト鍵で、Worker が自動署名する（D-03）。
 - 被災者のウォレット鍵は localStorage に保存している。復旧手段はない。
 - ロール切替は簡易認証。ドナー API は `x-demo-org` ヘッダを見るだけで、詐称できる。そのため API と Mock Government は 127.0.0.1 にだけバインドする（他のマシンから届かない）。サーバとして公開する前に、組織認証（OIDC / API キー）の実装が必要。
 - 常駐の Indexer（subscribe / account_tx の backfill）はない。DB と台帳の不整合は検出・表示するが、自動修復はしない。
 - 失効の確認はセッション作成時だけ。
-- Damage Oracle は合成データと手で決めた重みによるモデル。
+- Damage Oracle の重みは手で決めたもの（学習していない）。河川の信号だけが気象庁の実電文で、SAR・浸水モデルは合成データ、雨量・被害受付は seed では合成・災害登録では職員の手入力。
 - Phase（緊急 / 復旧）のエンティティはまだない。
 - Escrow の送信は署名者ごとに 1 件ずつ（ローカルでは約 1 tx/秒/署名者）。
 - EscrowCancel が失敗した割当は `expired` のまま残り、自動リトライしない（恒久的な失敗での無限ループを避けるため）。監査の突合では不一致として表示される。
@@ -45,7 +51,6 @@
 - 再被災の判定は「同じ Zone コードで、過去の災害の評価が 0.3 以上」という単純なルール。
 
 ## 未実装の要件（PROJECT_SPEC より）
-- 公式 Testnet RLUSD への移行（発行者の AllowTrustLineLocking 設定の確認が前提）
 - XRPL DID と Trust Registry、選択的開示 VC（SD-JWT など）
 - 実データによる Damage Oracle（Python のモデル）
 - 一般公開用の監査画面
@@ -55,7 +60,8 @@
 - 公式提出要件との最終照合（公式ページの全文はまだ確認していない）
 
 ## 次に改善すべきこと
-1. **公式 RLUSD は Testnet・Mainnet ともに Escrow 不可（確定）**: 発行者の AllowTrustLineLocking が OFF で、Testnet で `tecNO_PERMISSION` を実際に確認した。主催者への確認待ち（decisions.md の D-01）。Testnet 向けの bootstrap（faucet による資金供給）
-2. Worker のクラッシュ・再起動、XRPL 切断の結合テスト
-3. Indexer（account_tx の backfill）と、不整合の自動修復
-4. 公式要件の Fit & Gap（公式ページの確認）
+1. 公式要件の Fit & Gap（公式ページの確認。提出物・締め切り・審査基準）
+2. 公式のテスト RLUSD（`rpcFL7…`）で `make test-e2e NETWORK=testnet` を通す。ドナー口座への RLUSD は tryrlusd.com から手動で送る（D-01）
+3. 災害登録 → プロジェクト作成 → 支援団体の参加の流れを E2E に追加
+4. Worker のクラッシュ・再起動、XRPL 切断の結合テスト
+5. Indexer（account_tx の backfill）と、不整合の自動修復
