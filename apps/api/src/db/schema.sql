@@ -177,9 +177,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 
 -- ---------- Donor registration and individual gifts ----------
 
--- Donors registered at runtime hold their (test) key here; bootstrapped donors keep theirs in the state file.
--- Same trust model as D-03: the worker signs for donors. xrpl_ready_at: account funded and trust line set.
-ALTER TABLE organizations ADD COLUMN IF NOT EXISTS xrpl_seed text;
+-- xrpl_ready_at: the donor's account is funded and its trust line set (signed by the donor itself).
 ALTER TABLE organizations ADD COLUMN IF NOT EXISTS xrpl_ready_at timestamptz;
 
 ALTER TABLE xrpl_jobs ADD COLUMN IF NOT EXISTS org_id text REFERENCES organizations(id);
@@ -212,3 +210,16 @@ ALTER TABLE beneficiaries ADD COLUMN IF NOT EXISTS xrpl_credential_issued_at tim
 ALTER TABLE beneficiaries ADD COLUMN IF NOT EXISTS xrpl_credential_tx_hash text;
 CREATE UNIQUE INDEX IF NOT EXISTS xrpl_jobs_one_credential_per_beneficiary
   ON xrpl_jobs (beneficiary_id) WHERE kind = 'issue_credential';
+
+-- Donor-held keys (D-03). The platform never stores a donor's key. A donor's transaction waits as a signing
+-- request (unsigned_tx) until the donor returns the signed blob ('signed'; the worker then submits it) or
+-- declines it ('declined'; the worker fails it and releases the reservation).
+ALTER TABLE organizations DROP COLUMN IF EXISTS xrpl_seed;
+ALTER TABLE xrpl_jobs ADD COLUMN IF NOT EXISTS unsigned_tx jsonb;
+ALTER TABLE xrpl_jobs ADD COLUMN IF NOT EXISTS awaiting_since timestamptz;
+ALTER TABLE xrpl_jobs DROP CONSTRAINT IF EXISTS xrpl_jobs_status_check;
+ALTER TABLE xrpl_jobs ADD CONSTRAINT xrpl_jobs_status_check CHECK (status IN
+  ('queued','awaiting_signature','signed','declined','submitted','succeeded','failed'));
+DROP INDEX IF EXISTS xrpl_jobs_one_open_per_allocation;
+CREATE UNIQUE INDEX IF NOT EXISTS xrpl_jobs_one_open_per_allocation
+  ON xrpl_jobs (allocation_id, kind) WHERE status IN ('queued','awaiting_signature','signed','submitted');

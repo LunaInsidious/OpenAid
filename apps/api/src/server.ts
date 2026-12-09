@@ -10,6 +10,7 @@ import { runAssessment } from './services/assessments.js';
 import { CITY_ZONES } from './domain/city.js';
 import { JMA_ARCHIVE_ROOT, loadFloodForecasts } from './services/jma.js';
 import { addBudget, createDisaster, createProgramme, joinProgramme, SetupError } from './services/setup.js';
+import { acceptSignature, declineSigningRequest, SigningError, signingRequests } from './services/signing.js';
 import { audit } from './services/audit.js';
 import { IdentityError, beneficiaryForToken, bindWallet, createSession, issueWalletChallenge } from './services/identity.js';
 import { donorLedgerView, reconcileAllocation } from './services/ledger.js';
@@ -24,6 +25,7 @@ app.use('/api/*', cors({ origin: requireEnv('WEB_ORIGIN'), allowHeaders: ['conte
 
 app.onError((err, c) => {
   if (err instanceof IdentityError) return c.json({ error: err.message }, 401);
+  if (err instanceof SigningError) return c.json({ error: err.message }, err.status);
   if (err instanceof AllocationError || err instanceof SetupError || err instanceof GiftError) return c.json({ error: err.message }, 409);
   if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
   console.error(err);
@@ -203,6 +205,18 @@ app.get('/api/donors', async (c) =>
 
 // Demo sign-up: anyone may register a donor organisation (no organisation auth yet, see README).
 app.post('/api/donors', async (c) => c.json(await registerDonor(sql, await c.req.json())));
+
+// Signing requests (D-03): the donor's agent or browser lists them, signs locally, and returns only the blob.
+app.get('/api/donors/:orgId/signing-requests', async (c) => {
+  const org = await actingOrg(c, 'donor');
+  if (org.id !== c.req.param('orgId')) throw new HTTPException(403, { message: 'only the donor itself can list its signing requests' });
+  return c.json(await signingRequests(sql, org.id));
+});
+app.post('/api/signing-requests/:id', async (c) => c.json(await acceptSignature(rt, sql, c.req.param('id'), (await c.req.json<{ tx_blob?: unknown }>()).tx_blob)));
+app.post('/api/signing-requests/:id/decline', async (c) => {
+  const org = await actingOrg(c, 'donor');
+  return c.json(await declineSigningRequest(sql, org.id, c.req.param('id'), (await c.req.json<{ reason?: unknown }>()).reason));
+});
 
 app.get('/api/donors/:orgId', async (c) => {
   const orgId = c.req.param('orgId');

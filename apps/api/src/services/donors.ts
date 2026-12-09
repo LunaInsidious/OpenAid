@@ -1,28 +1,29 @@
 /**
- * Donor organisations registered at runtime. The API only records the organisation and queues the
- * on-ledger setup; the worker funds the account (operator) and then sets its trust line (the donor).
+ * Donor organisations registered at runtime. The donor brings its own XRPL address and keeps the key.
+ * The API records the organisation and queues the on-ledger setup: the operator funds the account, then
+ * the donor signs its own trust line (a signing request, D-03).
  */
 import { randomUUID } from 'node:crypto';
-import { Wallet } from 'xrpl';
+import { isValidClassicAddress } from 'xrpl';
 import type { Sql } from '../db/client.js';
 import { audit } from './audit.js';
 import { SetupError } from './setup.js';
 
-export async function registerDonor(sql: Sql, input: { name?: unknown }) {
+export async function registerDonor(sql: Sql, input: { name?: unknown; address?: unknown }) {
   const name = typeof input.name === 'string' ? input.name.trim() : '';
   if (!name || name.length > 60) throw new SetupError('name is required (at most 60 characters)');
+  const address = typeof input.address === 'string' ? input.address.trim() : '';
+  if (!isValidClassicAddress(address)) throw new SetupError('a valid XRPL address is required');
   const id = `org-${randomUUID().slice(0, 8)}`;
-  // Test key held by the platform, as for the bootstrapped donors (D-03). The worker signs with it.
-  const wallet = Wallet.generate();
   await sql.begin(async (tx) => {
-    const [dup] = await tx`SELECT id FROM organizations WHERE name = ${name}`;
-    if (dup) throw new SetupError('an organisation with this name already exists');
-    await tx`INSERT INTO organizations (id, name, roles, xrpl_alias, xrpl_address, xrpl_seed)
-             VALUES (${id}, ${name}, ${['donor']}, ${id}, ${wallet.address}, ${wallet.seed!})`;
+    const [dup] = await tx`SELECT id FROM organizations WHERE name = ${name} OR xrpl_address = ${address}`;
+    if (dup) throw new SetupError('an organisation with this name or address already exists');
+    await tx`INSERT INTO organizations (id, name, roles, xrpl_alias, xrpl_address)
+             VALUES (${id}, ${name}, ${['donor']}, ${id}, ${address})`;
     await tx`INSERT INTO xrpl_jobs (org_id, kind, status, signer) VALUES (${id}, 'activate_donor', 'queued', 'operator')`;
-    await audit(tx, `org:${id}`, 'donor.registered', id, { name, address: wallet.address });
+    await audit(tx, `org:${id}`, 'donor.registered', id, { name, address });
   });
-  return { id, name, xrpl_address: wallet.address };
+  return { id, name, xrpl_address: address };
 }
 
 /**

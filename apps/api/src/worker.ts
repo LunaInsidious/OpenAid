@@ -2,12 +2,14 @@
  * The only process that writes to XRPL. Loop:
  *   1. expire: locked allocations past CancelAfter (by LEDGER close time) -> queue EscrowCancel
  *   2. settle: submitted jobs -> look up by hash -> apply success/failure, or re-sign if expired
- *   3. send:   queued jobs -> sign, persist blob+hash, then submit (one in-flight tx per signer)
+ *   3. send:   queued jobs -> platform accounts: sign, persist blob+hash, then submit (one open tx per signer).
+ *              Donor accounts: park the unsigned tx as a signing request; the donor signs with its own key
+ *              and the API stores the blob as 'signed' (D-03). The platform holds no donor key.
  * Restart-safe: a job whose blob was persisted is always settled by hash, never re-sent blindly.
  */
-import { PermanentSubmitError, buildCredentialCreate, buildEscrowCancel, buildEscrowCreate, buildEscrowFinish, hasCredential, type FinalResult } from '@openaid/xrpl';
+import { PermanentSubmitError, RIPPLE_EPOCH_OFFSET, buildCredentialCreate, buildEscrowCancel, buildEscrowCreate, buildEscrowFinish, hasCredential, type FinalResult, type SignedTx } from '@openaid/xrpl';
 import type { Amount, SubmittableTransaction } from 'xrpl';
-import { Wallet, xrpToDrops } from 'xrpl';
+import { decode, type Wallet, xrpToDrops } from 'xrpl';
 import { sql, type Tx } from './db/client.js';
 import { audit } from './services/audit.js';
 import { connectXrpl } from './xrpl.js';
@@ -17,6 +19,8 @@ const TICK_MS = 1000;
 // XRP a registered donor gets: account reserve plus owner reserves for its trust line and this many open escrows.
 const DONOR_ESCROW_HEADROOM = 25;
 const TRUST_LIMIT = '1000000000';
+// A donor's escrow request that is not signed within this time is dropped and its reservation released.
+const SIGNING_TIMEOUT_SECONDS = 600;
 
 interface Job {
   id: string;
@@ -26,7 +30,7 @@ interface Job {
   kind: 'escrow_create' | 'escrow_finish' | 'escrow_cancel' | 'activate_wallet' | 'activate_donor' | 'donor_trust_set' | 'test_funds' | 'issue_credential';
   destination: string | null;
   amount: Amount | null;
-  status: 'queued' | 'submitted';
+  status: 'queued' | 'awaiting_signature' | 'signed' | 'declined' | 'submitted';
   signer: string;
   tx_hash: string | null;
   tx_blob: string | null;
@@ -46,7 +50,9 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => (stoppin
 while (!stopping) {
   try {
     await expireLocked();
+    await closeUnsignedRequests();
     await settleSubmitted();
+    await submitSigned();
     await sendQueued();
   } catch (err) {
     console.error('worker tick failed:', err);
@@ -89,42 +95,77 @@ async function settleSubmitted() {
 }
 
 async function sendQueued() {
+  // One open transaction per signer (awaiting the donor, signed, or in flight) keeps Sequence numbers in order.
   const busySigners = new Set(
-    (await sql<{ signer: string }[]>`SELECT DISTINCT signer FROM xrpl_jobs WHERE status = 'submitted'`).map((r) => r.signer),
+    (await sql<{ signer: string }[]>`SELECT DISTINCT signer FROM xrpl_jobs WHERE status IN ('awaiting_signature','signed','submitted')`).map((r) => r.signer),
   );
   const jobs = await sql<Job[]>`SELECT * FROM xrpl_jobs WHERE status = 'queued' ORDER BY id`;
   for (const job of jobs) {
     if (busySigners.has(job.signer)) continue;
     busySigners.add(job.signer);
-    const wallet = await signerWallet(job.signer);
-    let built: Awaited<ReturnType<typeof buildTx>>;
+    let tx: SubmittableTransaction;
     try {
-      built = await buildTx(job, wallet.address);
+      tx = await buildTx(job);
     } catch (err) {
       if (!(err instanceof CredentialMissingError)) throw err;
       // Nothing was signed: fail the job so the reservation is released instead of retrying forever.
       console.warn(`job ${job.id} ${job.kind} refused: ${err.message}`);
-      await sql.begin((tx) => applyResult(tx, job, { status: 'failed', hash: '', ledgerIndex: 0, code: 'credentialMissing' }));
+      await sql.begin((t) => applyResult(t, job, { status: 'failed', hash: '', ledgerIndex: 0, code: 'credentialMissing' }));
       continue;
     }
-    const { tx, cancelAfterUnix } = built;
-    const signed = await rt.gw.prepare(wallet, tx);
-    await sql.begin(async (t) => {
-      await t`UPDATE xrpl_jobs SET status = 'submitted', tx_hash = ${signed.hash}, tx_blob = ${signed.txBlob}, sequence = ${signed.sequence},
-                last_ledger_sequence = ${signed.lastLedgerSequence}, attempts = attempts + 1, updated_at = now() WHERE id = ${job.id}`;
-      if (job.kind === 'escrow_create') {
-        // The escrow is identified on-ledger by (owner, sequence); the deadline is exactly CancelAfter.
-        await t`UPDATE allocations SET state = 'locking', escrow_sequence = ${signed.sequence}, create_tx_hash = ${signed.hash},
-                  claim_deadline = to_timestamp(${cancelAfterUnix!}), updated_at = now() WHERE id = ${job.allocation_id}`;
-      }
-    });
-    try {
-      await rt.gw.submit(signed);
-      console.log(`job ${job.id} ${job.kind} submitted ${signed.hash}`);
-    } catch (err) {
-      if (!(err instanceof PermanentSubmitError)) throw err; // transient: the hash lookup settles it later
-      await sql.begin((tx) => applyResult(tx, { ...job, tx_hash: signed.hash }, { status: 'failed', hash: signed.hash, ledgerIndex: 0, code: err.code }));
+    const wallet = platformWallet(job.signer);
+    if (!wallet) {
+      // A donor's own transaction: the platform has no key for it. Park it until the donor signs (D-03).
+      await sql`UPDATE xrpl_jobs SET status = 'awaiting_signature', unsigned_tx = ${sql.json(tx as never)}, awaiting_since = now(),
+                  updated_at = now() WHERE id = ${job.id}`;
+      console.log(`job ${job.id} ${job.kind} awaiting signature by ${job.signer}`);
+      continue;
     }
+    await submit(job, await rt.gw.prepare(wallet, tx));
+  }
+}
+
+/** Blobs the donors signed (accepted by the API): submit them like the platform's own. */
+async function submitSigned() {
+  const jobs = await sql<Job[]>`SELECT * FROM xrpl_jobs WHERE status = 'signed' ORDER BY id`;
+  for (const job of jobs) {
+    await submit(job, { hash: job.tx_hash!, txBlob: job.tx_blob!, sequence: job.sequence!, lastLedgerSequence: job.last_ledger_sequence! });
+  }
+}
+
+/**
+ * Requests the donor declined, and escrow requests left unsigned too long, fail without touching the ledger.
+ * A donor that never answers must not hold a household's cap and its own budget forever.
+ */
+async function closeUnsignedRequests() {
+  const jobs = await sql<Job[]>`
+    SELECT * FROM xrpl_jobs WHERE status = 'declined'
+      OR (status = 'awaiting_signature' AND allocation_id IS NOT NULL AND awaiting_since < now() - make_interval(secs => ${SIGNING_TIMEOUT_SECONDS}))`;
+  for (const job of jobs) {
+    const code = job.status === 'declined' ? 'declinedByDonor' : 'signatureTimeout';
+    console.warn(`job ${job.id} ${job.kind} ${code} -> failed`);
+    await sql.begin((t) => applyResult(t, job, { status: 'failed', hash: '', ledgerIndex: 0, code }));
+  }
+}
+
+/** Persist the signed blob BEFORE submitting, so a crash is always settled by hash. */
+async function submit(job: Job, signed: SignedTx) {
+  await sql.begin(async (t) => {
+    await t`UPDATE xrpl_jobs SET status = 'submitted', tx_hash = ${signed.hash}, tx_blob = ${signed.txBlob}, sequence = ${signed.sequence},
+              last_ledger_sequence = ${signed.lastLedgerSequence}, attempts = attempts + 1, updated_at = now() WHERE id = ${job.id}`;
+    if (job.kind === 'escrow_create') {
+      // The escrow is identified on-ledger by (owner, sequence); the deadline is exactly CancelAfter.
+      const { CancelAfter } = decode(signed.txBlob) as { CancelAfter: number };
+      await t`UPDATE allocations SET state = 'locking', escrow_sequence = ${signed.sequence}, create_tx_hash = ${signed.hash},
+                claim_deadline = to_timestamp(${CancelAfter + RIPPLE_EPOCH_OFFSET}), updated_at = now() WHERE id = ${job.allocation_id}`;
+    }
+  });
+  try {
+    await rt.gw.submit(signed);
+    console.log(`job ${job.id} ${job.kind} submitted ${signed.hash}`);
+  } catch (err) {
+    if (!(err instanceof PermanentSubmitError)) throw err; // transient: the hash lookup settles it later
+    await sql.begin((t) => applyResult(t, { ...job, tx_hash: signed.hash }, { status: 'failed', hash: signed.hash, ledgerIndex: 0, code: err.code }));
   }
 }
 
@@ -134,36 +175,37 @@ class CredentialMissingError extends Error {
   }
 }
 
-/** Bootstrapped accounts live in the state file; donors registered at runtime keep their test key in the DB. */
-async function signerWallet(alias: string): Promise<Wallet> {
-  if (rt.state.accounts[alias]) return rt.wallet(alias);
-  const [o] = await sql<{ xrpl_seed: string | null }[]>`SELECT xrpl_seed FROM organizations WHERE xrpl_alias = ${alias}`;
-  if (!o?.xrpl_seed) throw new Error(`no key for signer '${alias}'`);
-  return Wallet.fromSeed(o.xrpl_seed);
+/** The platform signs only with its own accounts (operator, and the issuer of the local test token). */
+function platformWallet(alias: string): Wallet | null {
+  const role = rt.state.accounts[alias]?.role;
+  return role === 'operator' || role === 'issuer' ? rt.wallet(alias) : null;
 }
 
-async function buildTx(job: Job, signerAddress: string): Promise<{ tx: SubmittableTransaction; cancelAfterUnix?: number }> {
+async function buildTx(job: Job): Promise<SubmittableTransaction> {
+  // Platform accounts only; a donor's account is read from the organisation.
+  const signerAddress = rt.state.accounts[job.signer]?.address as string;
   if (job.kind === 'activate_donor') {
     const [o] = await sql<{ xrpl_address: string }[]>`SELECT xrpl_address FROM organizations WHERE id = ${job.org_id}`;
     const xrp = await rt.gw.activationXrp(1 + DONOR_ESCROW_HEADROOM);
-    return { tx: { TransactionType: 'Payment', Account: signerAddress, Destination: o!.xrpl_address, Amount: xrpToDrops(xrp) } };
+    return { TransactionType: 'Payment', Account: signerAddress, Destination: o!.xrpl_address, Amount: xrpToDrops(xrp) };
   }
   if (job.kind === 'donor_trust_set') {
     const { currency, issuer } = rt.state.token;
-    return { tx: { TransactionType: 'TrustSet', Account: signerAddress, LimitAmount: { currency, issuer, value: TRUST_LIMIT } } };
+    const [o] = await sql<{ xrpl_address: string }[]>`SELECT xrpl_address FROM organizations WHERE id = ${job.org_id}`;
+    return { TransactionType: 'TrustSet', Account: o!.xrpl_address, LimitAmount: { currency, issuer, value: TRUST_LIMIT } };
   }
   if (job.kind === 'test_funds') {
-    return { tx: { TransactionType: 'Payment', Account: signerAddress, Destination: job.destination!, Amount: job.amount! } };
+    return { TransactionType: 'Payment', Account: signerAddress, Destination: job.destination!, Amount: job.amount! };
   }
   if (job.kind === 'activate_wallet') {
     const [b] = await sql<{ wallet_address: string }[]>`SELECT wallet_address FROM beneficiaries WHERE id = ${job.beneficiary_id}`;
     // Reserve for the account + 1 trust line, plus fee headroom for the beneficiary's own TrustSet.
     const xrp = await rt.gw.activationXrp(1);
-    return { tx: { TransactionType: 'Payment', Account: signerAddress, Destination: b!.wallet_address, Amount: xrpToDrops(xrp) } };
+    return { TransactionType: 'Payment', Account: signerAddress, Destination: b!.wallet_address, Amount: xrpToDrops(xrp) };
   }
   if (job.kind === 'issue_credential') {
     const [b] = await sql<{ wallet_address: string }[]>`SELECT wallet_address FROM beneficiaries WHERE id = ${job.beneficiary_id}`;
-    return { tx: buildCredentialCreate({ issuer: signerAddress, subject: b!.wallet_address }) };
+    return buildCredentialCreate({ issuer: signerAddress, subject: b!.wallet_address });
   }
   const [a] = await sql<{ id: string; amount: string; destination: string; escrow_owner: string; escrow_sequence: number | null; condition: string; fulfillment: string; decision: { claim_ttl_seconds: number } }[]>`
     SELECT id, amount, destination, escrow_owner, escrow_sequence, condition, fulfillment, decision FROM allocations WHERE id = ${job.allocation_id}`;
@@ -173,24 +215,22 @@ async function buildTx(job: Job, signerAddress: string): Promise<{ tx: Submittab
     if (!(await hasCredential(rt.gw.client, { issuer: rt.state.accounts.operator!.address, subject: a.destination }))) {
       throw new CredentialMissingError(a.destination);
     }
-    const cancelAfterUnix = (await rt.gw.validatedCloseTimeUnix()) + a.decision.claim_ttl_seconds;
-    const tx = buildEscrowCreate({
+    return buildEscrowCreate({
       owner: a.escrow_owner,
       destination: a.destination,
       token: rt.state.token,
       value: a.amount,
       condition: a.condition,
-      cancelAfterUnix,
+      cancelAfterUnix: (await rt.gw.validatedCloseTimeUnix()) + a.decision.claim_ttl_seconds,
       // Opaque allocation id only: no personal data on the public ledger.
       memo: { type: 'openaid/allocation', data: a.id },
     });
-    return { tx, cancelAfterUnix };
   }
   if (a.escrow_sequence === null) throw new Error(`job ${job.id}: escrow sequence unknown`);
   if (job.kind === 'escrow_finish') {
-    return { tx: buildEscrowFinish({ submitter: signerAddress, owner: a.escrow_owner, offerSequence: a.escrow_sequence, condition: a.condition, fulfillment: a.fulfillment }) };
+    return buildEscrowFinish({ submitter: signerAddress, owner: a.escrow_owner, offerSequence: a.escrow_sequence, condition: a.condition, fulfillment: a.fulfillment });
   }
-  return { tx: buildEscrowCancel({ submitter: signerAddress, owner: a.escrow_owner, offerSequence: a.escrow_sequence }) };
+  return buildEscrowCancel({ submitter: signerAddress, owner: a.escrow_owner, offerSequence: a.escrow_sequence });
 }
 
 async function applyResult(tx: Tx, job: Job, r: Exclude<FinalResult, { status: 'expired' }>) {
