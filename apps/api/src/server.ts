@@ -9,7 +9,7 @@ import { AllocationError, apply, claim, previewEligibility } from './services/al
 import { runAssessment } from './services/assessments.js';
 import { CITY_ZONES } from './domain/city.js';
 import { JMA_ARCHIVE_ROOT, loadFloodForecasts } from './services/jma.js';
-import { addBudget, createDisaster, createProgramme, joinProgramme, SetupError } from './services/setup.js';
+import { addBudget, applyPledges, cancelPledge, createDisaster, createProgramme, joinProgramme, setPledge, SetupError } from './services/setup.js';
 import { acceptSignature, declineSigningRequest, SigningError, signingRequests } from './services/signing.js';
 import { audit } from './services/audit.js';
 import { IdentityError, beneficiaryForToken, bindWallet, createSession, issueWalletChallenge } from './services/identity.js';
@@ -183,7 +183,9 @@ app.post('/api/disasters', async (c) => {
 
 app.post('/api/programmes', async (c) => {
   const org = await actingOrg(c, 'coordinator');
-  return c.json(await createProgramme(sql, `org:${org.id}`, await c.req.json()));
+  const { id } = await createProgramme(sql, `org:${org.id}`, await c.req.json());
+  // Donors that pledged in advance join at once: no one has to act between the programme opening and payment.
+  return c.json({ id, pledges: await applyPledges(sql, id, ledgerBalance) });
 });
 
 app.post('/api/contributions', async (c) => {
@@ -226,7 +228,19 @@ app.get('/api/donors/:orgId', async (c) => {
   const contributions = await contributionSummaries(sql, sql`c.donor_org_id = ${orgId}`);
   // A newly registered donor's account does not exist on the ledger until the worker has funded it.
   const ledger = org.xrpl_ready_at ? await donorLedgerView(rt, sql, org.xrpl_address) : null;
-  return c.json({ org, contributions, ledger });
+  const [pledge] = await sql`SELECT id, budget, policy, created_at FROM pledges WHERE donor_org_id = ${orgId} AND cancelled_at IS NULL`;
+  return c.json({ org, contributions, ledger, pledge: pledge ?? null });
+});
+
+app.put('/api/donors/:orgId/pledge', async (c) => {
+  const org = await actingOrg(c, 'donor');
+  if (org.id !== c.req.param('orgId')) throw new HTTPException(403, { message: 'only the donor itself can pledge' });
+  return c.json(await setPledge(sql, org.id, await c.req.json()));
+});
+app.delete('/api/donors/:orgId/pledge', async (c) => {
+  const org = await actingOrg(c, 'donor');
+  if (org.id !== c.req.param('orgId')) throw new HTTPException(403, { message: 'only the donor itself can cancel its pledge' });
+  return c.json(await cancelPledge(sql, org.id));
 });
 
 app.put('/api/contributions/:id/policy', async (c) => {

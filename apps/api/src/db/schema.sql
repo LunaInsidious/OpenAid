@@ -223,3 +223,16 @@ ALTER TABLE xrpl_jobs ADD CONSTRAINT xrpl_jobs_status_check CHECK (status IN
 DROP INDEX IF EXISTS xrpl_jobs_one_open_per_allocation;
 CREATE UNIQUE INDEX IF NOT EXISTS xrpl_jobs_one_open_per_allocation
   ON xrpl_jobs (allocation_id, kind) WHERE status IN ('queued','awaiting_signature','signed','submitted');
+
+-- A donor's standing pledge, made before a disaster: when a programme opens, the donor joins it at once with
+-- this budget and policy (the same checks as joining by hand, ledger balance included). One active pledge per donor.
+CREATE TABLE IF NOT EXISTS pledges (
+  id            text PRIMARY KEY,
+  donor_org_id  text NOT NULL REFERENCES organizations(id),
+  budget        numeric(20,6) NOT NULL CHECK (budget >= 0),
+  policy        jsonb NOT NULL,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  cancelled_at  timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pledges_one_active_per_donor ON pledges (donor_org_id) WHERE cancelled_at IS NULL;
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS pledge_id text REFERENCES pledges(id);

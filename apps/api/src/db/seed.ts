@@ -152,5 +152,12 @@ for (const c of contributions) {
     }
   });
 }
+// The demo donors have pledged in advance: any programme the coordinator opens is joined at once (same terms).
+for (const c of contributions) {
+  await sql`INSERT INTO pledges (id, donor_org_id, budget, policy)
+            SELECT ${'pledge-' + c.org.slice(4)}, ${c.org}, ${c.budget}, ${sql.json(c.policy as never)}
+            WHERE NOT EXISTS (SELECT 1 FROM pledges WHERE donor_org_id = ${c.org} AND cancelled_at IS NULL)
+            ON CONFLICT (id) DO NOTHING`;
+}
 console.log('seed complete');
 await sql.end();

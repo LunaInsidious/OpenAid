@@ -66,6 +66,5 @@
 
 ## 次に改善すべきこと
 締め切りは 12/11 23:59 JST。優先順位は `docs/fit-gap.md` の最後の節に従う。
-1. 災害登録 → プロジェクト作成 → 支援団体の参加の流れを E2E に追加
-2. Worker のクラッシュ・再起動、XRPL 切断の結合テスト
-3. Indexer（account_tx の backfill）と、不整合の自動修復
+1. Worker のクラッシュ・再起動、XRPL 切断の結合テスト
+2. Indexer（account_tx の backfill）と、不整合の自動修復

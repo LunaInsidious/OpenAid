@@ -7,6 +7,10 @@ Setup and demo steps are in the [README](../README.md); design decisions are in 
 
 OpenAid locks each donor's RLUSD in a separate XRPL Token Escrow per beneficiary, so the ledger itself fixes who gave, who can receive, how much, and until when, and returns unclaimed money to that same donor when `CancelAfter` passes, without anyone having to trust the platform's own records of where the money went.
 
+## Speed: no manual step between a programme opening and payment
+
+Donors pledge in advance: an amount per programme and their policy. When the coordinator opens a programme, every pledged donor joins at once, with the same ledger-balance check as joining by hand. From then on nothing waits for a person: a resident applies, the policies decide, each donor's signing agent signs its escrow, and the resident claims.
+
 ## What runs where
 
 | Layer (official) | On the XRP Ledger | Off-chain (OpenAid) |

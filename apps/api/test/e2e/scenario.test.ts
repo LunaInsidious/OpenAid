@@ -342,4 +342,32 @@ describe('multi-donor flood relief on XRPL', () => {
     const r = await api('/api/gifts', { method: 'POST', body: JSON.stringify({ txHash: pay.result.hash }) });
     expect(r.status).toBe(409);
   }, 120_000);
+
+  it('opens a new programme that pledged donors join at once, so a resident can apply right away', async () => {
+    const coordinator = 'org-city';
+    const disaster = await api('/api/disasters', {
+      method: 'POST', org: coordinator,
+      body: JSON.stringify({ name: `e2e 再増水 ${Date.now()}`, occurredAt: new Date(Date.now() - 3_600_000).toISOString(), zones: [{ code: 'MK-02', fieldReportsPer100: 60, rainfallMm24h: 350 }] }),
+    });
+    expect(disaster.status, JSON.stringify(disaster.body)).toBe(200);
+    expect(disaster.body.assessed).toEqual(['MK-02']);
+    const closesAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
+    const prog = await api('/api/programmes', { method: 'POST', org: coordinator, body: JSON.stringify({ disasterId: disaster.body.id, name: 'e2e 再増水 支援', householdCap: scaled('6'), closesAt }) });
+    expect(prog.status, JSON.stringify(prog.body)).toBe(200);
+
+    // No donor acted: the pledges made before the disaster joined the programme when it opened.
+    const outcomes = Object.fromEntries((prog.body.pledges as any[]).map((o) => [o.orgId, o]));
+    expect(outcomes['org-city'].joined).toBe(true);
+    for (const org of ['org-prefecture', 'org-nation']) {
+      // On Testnet the faucet-limited balance may not cover every pledge twice; that pledge is skipped, not forced.
+      if (config.network === 'local') expect(outcomes[org].joined, JSON.stringify(outcomes[org])).toBe(true);
+      else if (!outcomes[org].joined) expect(outcomes[org].reason).toMatch(/ledger balance/);
+    }
+
+    const { body: outcomesForResident } = await api('/api/beneficiary/apply/' + prog.body.id, { method: 'POST', token: mk02Token });
+    const city = outcomesForResident.find((o: any) => o.contributionId === outcomes['org-city'].contributionId);
+    expect(city).toMatchObject({ status: 'allocated', amount: scaled('1') });
+    // The city's agent signs the escrow; nobody at the platform or the donor clicked anything.
+    await until(() => api<any[]>('/api/beneficiary/allocations', { token: mk02Token }), (r) => r.body.some((a) => a.contribution_id === city.contributionId && a.state === 'locked'));
+  }, 120_000);
 });

@@ -150,6 +150,9 @@ export function Programmes({ orgId, disaster }: { orgId: string; disaster: Disas
   const programmes = usePoll(() => api<Programme[]>('/api/programmes'), 10_000, []);
   const [creating, setCreating] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  const [pledged, setPledged] = useState<PledgeOutcome[] | null>(null);
+  const donors = usePoll(() => api<{ id: string; name: string }[]>('/api/donors'), 30_000, []);
+  const nameOf = (id: string) => donors.data?.find((d) => d.id === id)?.name ?? id;
   const mine = (programmes.data ?? []).filter((p) => p.disaster_id === disaster.id);
   return (
     <Card
@@ -164,11 +167,26 @@ export function Programmes({ orgId, disaster }: { orgId: string; disaster: Disas
         <NewProgramme
           orgId={orgId}
           disaster={disaster}
-          onCreated={() => {
+          onCreated={(pledges) => {
             setCreating(false);
+            setPledged(pledges);
             void programmes.refresh();
           }}
         />
+      )}
+      {pledged && (
+        <p className="small">
+          {pledged.some((o) => o.joined)
+            ? `事前の約束により参加しました: ${pledged.filter((o) => o.joined).map((o) => nameOf(o.orgId)).join('、')}`
+            : '事前に約束している支援団体はありませんでした。'}
+          {pledged.some((o) => !o.joined) && (
+            <span className="muted">
+              {' '}
+              参加できなかった団体: {pledged.filter((o) => !o.joined).map((o) => nameOf(o.orgId)).join('、')}
+              <Help>約束した額を口座残高でまかなえなかったなどの理由で、自動では参加しませんでした。その団体は画面から手で参加できます。</Help>
+            </span>
+          )}
+        </p>
       )}
       {mine.length === 0 ? (
         <p className="muted">まだありません</p>
@@ -207,7 +225,9 @@ export function Programmes({ orgId, disaster }: { orgId: string; disaster: Disas
   );
 }
 
-function NewProgramme({ orgId, disaster, onCreated }: { orgId: string; disaster: Disaster; onCreated: () => void }) {
+type PledgeOutcome = { orgId: string; joined: boolean; reason?: string };
+
+function NewProgramme({ orgId, disaster, onCreated }: { orgId: string; disaster: Disaster; onCreated: (pledges: PledgeOutcome[]) => void }) {
   const [name, setName] = useState('');
   const [cap, setCap] = useState('');
   const [closesAt, setClosesAt] = useState(() => LOCAL_ISO(new Date(Date.now() + 90 * 86_400_000)).slice(0, 10));
@@ -217,12 +237,12 @@ function NewProgramme({ orgId, disaster, onCreated }: { orgId: string; disaster:
     setBusy(true);
     setError(null);
     try {
-      await api('/api/programmes', {
+      const r = await api<{ pledges: PledgeOutcome[] }>('/api/programmes', {
         method: 'POST',
         org: orgId,
         body: { disasterId: disaster.id, name, householdCap: cap, closesAt: new Date(`${closesAt}T23:59:59`).toISOString() },
       });
-      onCreated();
+      onCreated(r.pledges);
     } catch (err) {
       setError((err as Error).message);
     } finally {

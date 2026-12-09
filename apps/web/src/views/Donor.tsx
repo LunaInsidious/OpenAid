@@ -13,6 +13,7 @@ interface Policy {
 
 interface DonorSummary {
   org: { id: string; name: string; xrpl_address: string; xrpl_ready_at: string | null };
+  pledge: { id: string; budget: string; policy: Policy; created_at: string } | null;
   contributions: {
     id: string;
     programme_id: string;
@@ -101,6 +102,7 @@ export function DonorView({ config, orgId }: { config: AppConfig; orgId: string 
           )}
         </div>
       )}
+      {s?.ledger && <Pledge orgId={orgId} unit={unit} balance={s.ledger.balance} pledge={s.pledge} onChanged={summary.refresh} />}
       {s?.ledger && (
         <JoinProgramme orgId={orgId} unit={unit} joined={s.contributions.map((c) => c.programme_id)} balance={s.ledger.balance} onJoined={summary.refresh} />
       )}
@@ -187,7 +189,7 @@ export function DonorView({ config, orgId }: { config: AppConfig; orgId: string 
   );
 }
 
-function PolicySummary({ policy: p, version, unit }: { policy: Policy; version: number; unit: string }) {
+function PolicySummary({ policy: p, version, unit }: { policy: Policy; version?: number; unit: string }) {
   const who = [
     p.eligibility.zones ? `地区 ${p.eligibility.zones.join('・')} に住む人` : 'すべての被災地区の人',
     p.eligibility.min_damage_score !== undefined && `地区の被害スコアが ${p.eligibility.min_damage_score} 以上`,
@@ -198,7 +200,7 @@ function PolicySummary({ policy: p, version, unit }: { policy: Policy; version: 
   return (
     <div className="policy">
       <h3>
-        給付条件「{p.name}」<span className="muted small">第{version}版</span>
+        給付条件「{p.name}」{version !== undefined && <span className="muted small">第{version}版</span>}
         <Help>条件を変えると新しい版になります。すでに割り当てた分は、割り当てたときの版のままです。</Help>
       </h3>
       <dl>
@@ -261,6 +263,61 @@ interface Programme {
 }
 
 /** Open programmes this donor has not joined yet, with a form to join one. */
+/** A standing pledge: joined automatically, on these terms, when the coordinator opens a programme. */
+function Pledge({ orgId, unit, balance, pledge, onChanged }: { orgId: string; unit: string; balance: string; pledge: DonorSummary['pledge']; onChanged: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const cancel = async () => {
+    try {
+      await api(`/api/donors/${orgId}/pledge`, { method: 'DELETE', org: orgId });
+      onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+  return (
+    <section className="panel">
+      <h2>
+        事前の約束
+        <Help>
+          災害の前に、出す額と給付条件を決めておきます。運営が支援プロジェクトを作ると、この条件でその場で参加します。参加のたびに口座残高で額を確かめ、足りなければその支援には参加しません。
+        </Help>
+      </h2>
+      {pledge ? (
+        <>
+          <p>
+            新しい支援ごとに <strong>{fmtAmount(pledge.budget)} {unit}</strong> を出す約束をしています。
+          </p>
+          <PolicySummary policy={pledge.policy} unit={unit} />
+        </>
+      ) : (
+        <p className="muted">約束はありません。支援が始まるたびに、下の「参加を募集している支援」から参加します。</p>
+      )}
+      <div className="inline-form">
+        <button aria-expanded={editing} onClick={() => setEditing(!editing)}>
+          {editing ? '閉じる' : pledge ? '約束を変える' : '事前に約束する'}
+        </button>
+        {pledge && <button onClick={() => void cancel()}>約束を取り消す</button>}
+      </div>
+      {editing && (
+        <PolicyForm
+          title="事前の約束"
+          submitLabel="約束する"
+          unit={unit}
+          balance={balance}
+          budgetHint="新しい支援ひとつごとに出す額です。参加するときに、ほかの支援で使う予定の分を除いた残高で確かめます。"
+          onSubmit={async (budget, policy) => {
+            await api(`/api/donors/${orgId}/pledge`, { method: 'PUT', org: orgId, body: { budget, policy } });
+            setEditing(false);
+            onChanged();
+          }}
+        />
+      )}
+      <ErrorLine error={error} />
+    </section>
+  );
+}
+
 function JoinProgramme({ orgId, unit, joined, balance, onJoined }: { orgId: string; unit: string; joined: string[]; balance: string; onJoined: () => void }) {
   const programmes = usePoll(() => api<Programme[]>('/api/programmes'), 10_000, []);
   const [target, setTarget] = useState<string | null>(null);
@@ -296,13 +353,14 @@ function JoinProgramme({ orgId, unit, joined, balance, onJoined }: { orgId: stri
         </tbody>
       </table>
       {target && (
-        <JoinForm
+        <PolicyForm
           key={target}
-          orgId={orgId}
+          title={`「${candidates.find((p) => p.id === target)!.name}」に参加`}
+          submitLabel="参加する"
           unit={unit}
           balance={balance}
-          programme={candidates.find((p) => p.id === target)!}
-          onJoined={() => {
+          onSubmit={async (budget, policy) => {
+            await api('/api/contributions', { method: 'POST', org: orgId, body: { programmeId: target, budget, policy } });
             setTarget(null);
             onJoined();
           }}
@@ -312,7 +370,22 @@ function JoinProgramme({ orgId, unit, joined, balance, onJoined }: { orgId: stri
   );
 }
 
-function JoinForm({ orgId, unit, balance, programme, onJoined }: { orgId: string; unit: string; balance: string; programme: Programme; onJoined: () => void }) {
+/** Budget and policy, for joining a programme now or pledging to join future ones. */
+function PolicyForm({
+  title,
+  submitLabel,
+  unit,
+  balance,
+  budgetHint,
+  onSubmit,
+}: {
+  title: string;
+  submitLabel: string;
+  unit: string;
+  balance: string;
+  budgetHint?: string;
+  onSubmit: (budget: string, policy: Policy) => Promise<void>;
+}) {
   const [f, setF] = useState({ budget: '', name: '', purpose: '', minScore: '0.5', base: '', elderly: '', ttl: '7', ttlUnit: '86400' });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -328,8 +401,7 @@ function JoinForm({ orgId, unit, balance, programme, onJoined }: { orgId: string
         grant: { base_amount: f.base, ...(f.elderly ? { elderly_bonus: f.elderly } : {}) },
         claim_ttl_seconds: Math.round(Number(f.ttl) * Number(f.ttlUnit)),
       };
-      await api('/api/contributions', { method: 'POST', org: orgId, body: { programmeId: programme.id, budget: f.budget, policy } });
-      onJoined();
+      await onSubmit(f.budget, policy);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -338,13 +410,13 @@ function JoinForm({ orgId, unit, balance, programme, onJoined }: { orgId: string
   };
   return (
     <div className="form">
-      <h3>「{programme.name}」に参加</h3>
+      <h3>{title}</h3>
       <div className="form-grid">
         <label>
           拠出額（{unit}）
           <input inputMode="decimal" value={f.budget} onChange={set('budget')} placeholder="0.2" />
           <small className="hint">
-            口座残高 {fmtAmount(balance)}。ほかの支援で使う予定の分を除いた額まで出せます。0 にして、個人からの寄付だけで始めることもできます。
+            口座残高 {fmtAmount(balance)}。{budgetHint ?? 'ほかの支援で使う予定の分を除いた額まで出せます。0 にして、個人からの寄付だけで始めることもできます。'}
           </small>
         </label>
         <label>
@@ -383,7 +455,7 @@ function JoinForm({ orgId, unit, balance, programme, onJoined }: { orgId: string
         </div>
       </div>
       <button className="primary" disabled={busy} onClick={submit}>
-        {busy ? '登録中…' : '参加する'}
+        {busy ? '登録中…' : submitLabel}
       </button>
       <ErrorLine error={error} />
     </div>
