@@ -79,8 +79,9 @@ app.post('/credentials/:jti/revoke', async (c) => {
 app.get('/health', (c) => c.json({ ok: true }));
 
 const port = Number(requireEnv('MOCKGOV_PORT'));
-// Loopback only: the revoke endpoint is an unauthenticated demo helper.
-serve({ fetch: app.fetch, port, hostname: '127.0.0.1' });
+// Reachable from loopback only (BIND_HOST=127.0.0.1, or 0.0.0.0 inside the container whose port compose
+// publishes on host loopback): the revoke endpoint is an unauthenticated demo helper.
+serve({ fetch: app.fetch, port, hostname: requireEnv('BIND_HOST') });
 console.log(`mock-gov listening on :${port}`);
 
 function pseudonym(kind: string, id: string, audience: string): string {

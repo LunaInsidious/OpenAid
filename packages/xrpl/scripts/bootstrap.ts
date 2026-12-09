@@ -73,6 +73,7 @@ try {
     save();
     if (exists) {
       log(alias, `exists ${wallet.address}`);
+      if (network !== 'local') await topUpXrp(alias, wallet, def.xrp);
       continue;
     }
     await fundXrp(wallet, def.xrp);
@@ -192,6 +193,21 @@ async function fundXrp(wallet: Wallet, xrp: string): Promise<void> {
   await expectSuccess(
     gw.submitAndWait(genesis, { TransactionType: 'Payment', Account: genesis.address, Destination: address, Amount: xrpToDrops(xrp) }),
   );
+}
+
+/**
+ * Test networks only: tests and demos spend XRP (reserves for activated beneficiary wallets, fees), so an
+ * account that has dropped below half its spec amount is refilled to the spec amount from the public faucet
+ * (half, so fee dust alone never triggers a faucet call). Local accounts are
+ * funded from genesis once and a reset restores them.
+ */
+async function topUpXrp(alias: string, wallet: Wallet, xrp: string): Promise<void> {
+  const balance = Number(await gw.client.getXrpBalance(wallet.address));
+  if (balance >= Number(xrp) / 2) return;
+  await gw.client.fundWallet(wallet, { amount: String(Math.ceil(Number(xrp) - balance)) });
+  const after = Number(await gw.client.getXrpBalance(wallet.address));
+  if (after < Number(xrp)) throw new Error(`faucet topped ${alias} up to ${after} XRP, spec needs ${xrp}`);
+  log(alias, `topped up ${balance} -> ${after} XRP`);
 }
 
 async function accountExists(address: string): Promise<boolean> {

@@ -1,0 +1,4 @@
+[validators]
+    n9K1v5WwXvBCDL2CKFFGUkMEFuHcjzgwCm19hQ5sMkTKMkLqbnVP
+    n94BNfvffQG4Q1VWbRVGmjsgQoKrPqmDZSUFBJyqQ6ieZcco2yeX
+    n9LchcrkX56cM37hfoadFwErJ4LysfD6eESguwYFM3waBt19mQjd
