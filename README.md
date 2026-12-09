@@ -52,7 +52,29 @@ make up NETWORK=testnet
 
 1. `make up NETWORK=testnet` を実行します。ドナー口座が作られ、トラストラインが張られます。ログに各ドナーのアドレスと残高が表示されます。
 2. https://tryrlusd.com で、自分の Testnet ウォレットにテスト RLUSD を受け取ります（GitHub ログインが必要です。1 ウォレットにつき 24 時間で 100 RLUSD まで）。
-3. 受け取った RLUSD を、通常の Payment でドナー口座に送ります。予算をまかなうには、国に 100、県に 40 以上、市に 20 以上が必要です。
+3. 受け取った RLUSD を、通常の Payment でドナー口座に送ります。必要な額は、下の「金額の倍率」で決まります。
+
+#### 金額の倍率（`DEMO_AMOUNT_SCALE`）
+
+初期データの金額（予算・給付額・世帯上限）は、下の「デモ用アカウント」の表の値に倍率を掛けたものです。既定の倍率は、ローカルでは 1、Testnet では 0.01 です。環境変数 `DEMO_AMOUNT_SCALE` で変えられます。
+
+| 用途 | 倍率 | 予算（市 / 県 / 国） | ドナー口座に送る額の目安 |
+|---|---|---|---|
+| Testnet での開発と `make test-e2e NETWORK=testnet` | 0.01（既定） | 0.2 / 0.4 / 1 | 各 2 程度（市は PoC テスト用に +0.015） |
+| Testnet でのデモ録画 | 0.5 | 10 / 20 / 50 | 市 12 / 県 22 / 国 55（合計 89。faucet 1 回分の 100 に収まる） |
+
+```bash
+DEMO_AMOUNT_SCALE=0.5 make up NETWORK=testnet
+```
+
+初期データは一度しか入らないので、倍率を変えるときは先に `aid_testnet` を消します（Testnet 上のアカウントと残高はそのまま残ります）。
+
+```bash
+./scripts/services.sh stop
+docker compose -f infra/compose.yaml exec -T postgres psql -U openaid -d aid -c 'DROP DATABASE aid_testnet WITH (FORCE)'
+```
+
+`make test-e2e NETWORK=testnet` は倍率を指定せずに（0.01 で）実行します。E2E 専用の DB に初期データを入れ直すので、デモ用の `aid_testnet` には影響しません。
 
 aid DB はネットワークごとに分けています（`aid` と `aid_testnet`）。Testnet のアカウントは `.local/xrpl-state.testnet.json` に保存され、再実行しても再利用されます。ローカルに戻すときは `make up` を実行します。
 
@@ -80,7 +102,7 @@ API と Mock Government は 127.0.0.1 にだけバインドします。ロール
 | 川守県 | 40 | スコア ≥ 0.5 → 1.5（≥ 0.8 なら 2）、65歳以上は +0.5 | 15分 |
 | 国 | 100 | MK-01/02 かつスコア ≥ 0.8 → 3、再被災は +2 | **2分**（期限切れのデモ用） |
 
-金額は、Testnet の RLUSD faucet の上限（1 ウォレットにつき 24 時間で 100 RLUSD）に収まるよう小さくしています。世帯上限は 1 世帯あたり 6 で、全ドナーの合計に適用します。ドナーの優先順（市 → 県 → 国）に枠を埋めます。
+表の金額に倍率（既定はローカル 1、Testnet 0.01。「Testnet で動かす」を参照）を掛けた額が実際の金額です。世帯上限は 1 世帯あたり 6 で、全ドナーの合計に適用します。ドナーの優先順（市 → 県 → 国）に枠を埋めます。
 
 ## デモの流れ
 

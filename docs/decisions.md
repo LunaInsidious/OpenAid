@@ -12,6 +12,7 @@
   - Mainnet（`rMxCKbEDwqr76QuheSUMdEGf4B9xJ8m5De`）: XRPScan API で読み取っただけで、Mainnet には接続していない。Flags=0x819A0000 で、フラグは OFF。Mainnet RLUSD はハッカソンの対象外。
   - 判別の根拠: ローカルでの対照実験で、フラグ OFF なら `tecNO_PERMISSION`、ON なら `tecINSUFFICIENT_FUNDS` になることを確認済み。再現には `packages/xrpl/scripts/verify-token-escrow-permission.ts testnet <issuer>` を使う。
   - **判断（2026-12-09、ユーザー承認）**: Testnet では公式のテスト RLUSD（`rpcFL7…`）を使う。ローカルは自前の Mock RLUSD のまま。ドナー口座への RLUSD は、tryrlusd.com で受け取ったものを手動で送る。faucet の上限（1 ウォレットにつき 24 時間で 100 RLUSD）に合わせ、デモの金額を 1/100 に縮小した（予算は 20/40/100、世帯上限は 6）。
+  - **更新（2026-12-10）**: 倍率を環境変数 `DEMO_AMOUNT_SCALE` にした。既定はローカル 1、Testnet 0.01。Testnet でのデモ録画は 0.5（予算 10/20/50、合計 80）にして、faucet 1 回分の 100 RLUSD に収める。ローカルの Mock RLUSD は、E2E を繰り返しても尽きないよう各ドナーに 100000 発行する。
 - 見直し: 要（Testnet への移行時）
 
 ## D-02 Damage Oracle のデータソース
