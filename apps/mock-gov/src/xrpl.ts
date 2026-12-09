@@ -1,6 +1,6 @@
 /**
- * The government's XRPL account (D-16): issues an eligibility credential to a resident's aid wallet, and deletes
- * it when the resident's identity credential is revoked. The platform never holds this key.
+ * The government's XRPL account (D-16, D-19): issues eligibility and damage-certificate credentials to residents'
+ * aid wallets, and deletes them on revocation or withdrawal. The platform never holds this key.
  * The key is the bootstrap's test key for the 'government' account (XRPL_STATE_FILE).
  */
 import { XrplGateway, buildCredentialCreate, buildCredentialDelete, readState } from '@openaid/xrpl';
@@ -28,14 +28,14 @@ function submit(tx: SubmittableTransaction): Promise<{ ok: boolean; hash: string
   return run;
 }
 
-/** tecDUPLICATE (already on the ledger) is the same end state as issuing it now. */
-export async function issueEligibilityCredential(subject: string) {
-  const r = await submit(buildCredentialCreate({ issuer: wallet.address, subject }));
+/** tecDUPLICATE (already on the ledger) is the same end state as issuing it now. Default type: eligibility. */
+export async function issueCredential(subject: string, type?: string) {
+  const r = await submit(buildCredentialCreate({ issuer: wallet.address, subject, type }));
   return { ...r, ok: r.ok || r.code === 'tecDUPLICATE' };
 }
 
 /** tecNO_ENTRY (already gone) is the same end state as deleting it now. */
-export async function deleteEligibilityCredential(subject: string) {
-  const r = await submit(buildCredentialDelete({ issuer: wallet.address, subject }));
+export async function deleteCredential(subject: string, type?: string) {
+  const r = await submit(buildCredentialDelete({ issuer: wallet.address, subject, type }));
   return { ...r, ok: r.ok || r.code === 'tecNO_ENTRY' };
 }

@@ -14,7 +14,8 @@ import { deriveAddress } from 'xrpl';
 import postgres from 'postgres';
 import { requireEnv, requirePathEnv } from './env.js';
 import { verifyPin } from './pin.js';
-import { deleteEligibilityCredential, issueEligibilityCredential, issuer as xrplIssuer } from './xrpl.js';
+import { HOUSE_DAMAGE_LEVELS, houseDamageCredentialType, type HouseDamageLevel } from '@openaid/xrpl';
+import { deleteCredential, issueCredential, issuer as xrplIssuer } from './xrpl.js';
 
 const ISSUER = requireEnv('MOCKGOV_URL');
 const ALLOWED_AUDIENCES = new Set(['openaid']);
@@ -97,10 +98,12 @@ app.post('/xrpl-credentials', async (c) => {
     proven = false;
   }
   if (!proven) return c.json({ error: 'wallet signature invalid' }, 401);
-  const r = await issueEligibilityCredential(b.address);
+  const r = await issueCredential(b.address);
   // tecNO_TARGET: the wallet does not exist on the ledger yet (not activated).
   if (!r.ok) return c.json({ error: `credential not issued (${r.code})` }, 409);
   await sql`INSERT INTO xrpl_credentials (jti, address, create_hash) VALUES (${jti}, ${b.address}, ${r.hash}) ON CONFLICT DO NOTHING`;
+  // A household already surveyed gets its damage certificate on the new wallet too.
+  await syncDamageCredentials(await householdOfJti(jti));
   return c.json({ issuer: xrplIssuer.address, address: b.address, hash: r.hash });
 });
 
@@ -119,13 +122,91 @@ app.post('/credentials/:jti/revoke', async (c) => {
   const issued = await sql<{ address: string }[]>`SELECT address FROM xrpl_credentials WHERE jti = ${jti} AND deleted_at IS NULL`;
   const deleted: string[] = [];
   for (const { address } of issued) {
-    const r = await deleteEligibilityCredential(address);
+    const r = await deleteCredential(address);
     if (!r.ok) continue; // left for a retry: revoking again deletes what remains
     await sql`UPDATE xrpl_credentials SET deleted_at = now(), delete_hash = ${r.hash} WHERE jti = ${jti} AND address = ${address}`;
     deleted.push(address);
   }
-  return c.json({ revoked: rows.length === 1, xrplCredentialsDeleted: deleted });
+  const damage = await syncDamageCredentials(await householdOfJti(jti));
+  return c.json({ revoked: rows.length === 1, xrplCredentialsDeleted: deleted, damageCredentialsDeleted: damage.deleted });
 });
+
+/**
+ * Damage certificates (罹災証明, D-19). The municipality surveys a household's dwelling and certifies a level; the
+ * level goes on the ledger as a credential on every live aid wallet of the household's residents, and donors'
+ * policies can pay a larger, later tranche on it. Demo/test helpers like revoke: a real deployment would put these
+ * behind the municipality's back office.
+ */
+app.get('/damage-certificates', async (c) => {
+  const rows = await sql<{ id: string; zone_code: string; level: string | null; issued_at: Date | null; residents: { number: string; name: string }[]; wallets: number }[]>`
+    SELECT h.id, h.zone_code, d.level, d.issued_at,
+           (SELECT json_agg(json_build_object('number', r.resident_number, 'name', r.full_name) ORDER BY r.resident_number)
+              FROM residents r WHERE r.household_id = h.id) AS residents,
+           (SELECT count(*)::int FROM xrpl_damage_credentials x WHERE x.household_id = h.id AND x.deleted_at IS NULL) AS wallets
+    FROM households h LEFT JOIN damage_certificates d ON d.household_id = h.id ORDER BY h.id`;
+  return c.json({ levels: HOUSE_DAMAGE_LEVELS, households: rows });
+});
+
+app.put('/damage-certificates/:householdId', async (c) => {
+  const { level } = await c.req.json<{ level?: string }>();
+  if (!HOUSE_DAMAGE_LEVELS.includes(level as HouseDamageLevel)) return c.json({ error: `level must be one of ${HOUSE_DAMAGE_LEVELS.join(', ')}` }, 400);
+  const householdId = c.req.param('householdId');
+  const rows = await sql`INSERT INTO damage_certificates (household_id, level) SELECT id, ${level!} FROM households WHERE id = ${householdId}
+                         ON CONFLICT (household_id) DO UPDATE SET level = EXCLUDED.level, issued_at = now() RETURNING household_id`;
+  if (!rows.length) return c.json({ error: 'unknown household' }, 404);
+  return c.json({ householdId, level, ...(await syncDamageCredentials(householdId)) });
+});
+
+app.delete('/damage-certificates/:householdId', async (c) => {
+  const householdId = c.req.param('householdId');
+  await sql`DELETE FROM damage_certificates WHERE household_id = ${householdId}`;
+  return c.json({ householdId, level: null, ...(await syncDamageCredentials(householdId)) });
+});
+
+/** The household of the resident an identity credential was issued to. */
+async function householdOfJti(jti: string): Promise<string | null> {
+  const [r] = await sql<{ household_id: string }[]>`
+    SELECT r.household_id FROM credential_issuances ci JOIN residents r ON r.id = ci.resident_id WHERE ci.jti = ${jti}`;
+  return r?.household_id ?? null;
+}
+
+/**
+ * Converge the ledger to the household's certificate: its level on each resident's current aid wallet, nothing else. Idempotent; a failed transaction is retried by the next call.
+ */
+async function syncDamageCredentials(householdId: string | null) {
+  const issued: string[] = [];
+  const deleted: string[] = [];
+  if (!householdId) return { issued, deleted };
+  const [cert] = await sql<{ level: HouseDamageLevel }[]>`SELECT level FROM damage_certificates WHERE household_id = ${householdId}`;
+  // Each resident's current aid wallet: the one registered last, if its eligibility still stands.
+  const wallets = await sql<{ address: string }[]>`
+    SELECT address FROM (
+      SELECT DISTINCT ON (ci.resident_id) x.address, x.deleted_at, ci.revoked_at FROM xrpl_credentials x
+      JOIN credential_issuances ci ON ci.jti = x.jti JOIN residents r ON r.id = ci.resident_id
+      WHERE r.household_id = ${householdId} ORDER BY ci.resident_id, x.created_at DESC
+    ) latest WHERE deleted_at IS NULL AND revoked_at IS NULL`;
+  const live = new Set(wallets.map((w) => w.address));
+  const current = await sql<{ address: string; level: HouseDamageLevel }[]>`
+    SELECT address, level FROM xrpl_damage_credentials WHERE household_id = ${householdId} AND deleted_at IS NULL`;
+  for (const x of current) {
+    if (cert && x.level === cert.level && live.has(x.address)) continue;
+    const r = await deleteCredential(x.address, houseDamageCredentialType(x.level));
+    if (!r.ok) continue;
+    await sql`UPDATE xrpl_damage_credentials SET deleted_at = now(), delete_hash = ${r.hash} WHERE address = ${x.address} AND level = ${x.level}`;
+    deleted.push(x.address);
+  }
+  if (!cert) return { issued, deleted };
+  const have = new Set(current.filter((x) => x.level === cert.level).map((x) => x.address));
+  for (const address of live) {
+    if (have.has(address)) continue;
+    const r = await issueCredential(address, houseDamageCredentialType(cert.level));
+    if (!r.ok) continue;
+    await sql`INSERT INTO xrpl_damage_credentials (address, level, household_id, create_hash) VALUES (${address}, ${cert.level}, ${householdId}, ${r.hash})
+              ON CONFLICT (address, level) DO UPDATE SET household_id = EXCLUDED.household_id, create_hash = EXCLUDED.create_hash, created_at = now(), deleted_at = NULL, delete_hash = NULL`;
+    issued.push(address);
+  }
+  return { issued, deleted };
+}
 
 app.get('/health', (c) => c.json({ ok: true }));
 

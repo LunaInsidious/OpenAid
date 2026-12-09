@@ -7,7 +7,7 @@
  *              and the API stores the blob as 'signed' (D-03). The platform holds no donor key.
  * Restart-safe: a job whose blob was persisted is always settled by hash, never re-sent blindly.
  */
-import { PermanentSubmitError, RIPPLE_EPOCH_OFFSET, buildEscrowCancel, buildEscrowCreate, buildEscrowFinish, hasCredential, type FinalResult, type SignedTx } from '@openaid/xrpl';
+import { PermanentSubmitError, RIPPLE_EPOCH_OFFSET, buildEscrowCancel, buildEscrowCreate, buildEscrowFinish, hasCredential, houseDamageCredentialType, type FinalResult, type HouseDamageLevel, type SignedTx } from '@openaid/xrpl';
 import type { Amount, SubmittableTransaction } from 'xrpl';
 import { decode, type Wallet, xrpToDrops } from 'xrpl';
 import { sql, type Tx } from './db/client.js';
@@ -204,12 +204,17 @@ async function buildTx(job: Job): Promise<SubmittableTransaction> {
     const xrp = await rt.gw.activationXrp(1);
     return { TransactionType: 'Payment', Account: signerAddress, Destination: b!.wallet_address, Amount: xrpToDrops(xrp) };
   }
-  const [a] = await sql<{ id: string; amount: string; destination: string; escrow_owner: string; escrow_sequence: number | null; condition: string; fulfillment: string; decision: { claim_ttl_seconds: number } }[]>`
+  const [a] = await sql<{ id: string; amount: string; destination: string; escrow_owner: string; escrow_sequence: number | null; condition: string; fulfillment: string; decision: { claim_ttl_seconds: number; house_damage?: HouseDamageLevel } }[]>`
     SELECT id, amount, destination, escrow_owner, escrow_sequence, condition, fulfillment, decision FROM allocations WHERE id = ${job.allocation_id}`;
   if (!a) throw new Error(`job ${job.id}: allocation missing`);
   if (job.kind === 'escrow_create') {
     // The government's eligibility credential must be on the ledger, not only in our DB (revocation deletes it).
     if (!(await hasCredential(rt.gw.client, { issuer: rt.credentialIssuer, subject: a.destination }))) {
+      throw new CredentialMissingError(a.destination);
+    }
+    // A decision that relied on the household's damage certificate needs it on the ledger too (D-19).
+    const certificate = a.decision.house_damage;
+    if (certificate && !(await hasCredential(rt.gw.client, { issuer: rt.credentialIssuer, subject: a.destination, type: houseDamageCredentialType(certificate) }))) {
       throw new CredentialMissingError(a.destination);
     }
     return buildEscrowCreate({

@@ -133,10 +133,15 @@ const contributions: { id: string; org: string; budget: string; priority: number
     budget: scaled('100'),
     priority: 3,
     policy: {
-      name: '国 重度被害 復旧支援',
-      purpose: '住宅復旧',
-      eligibility: { zones: ['MK-01', 'MK-02'], min_damage_score: 0.8 },
-      grant: { base_amount: scaled('3'), repeat_hit_bonus: scaled('2') },
+      // The slow, larger tranche: paid on the household's damage certificate (罹災証明), by its level (D-19).
+      name: '国 被災者生活再建支援',
+      purpose: '住宅の再建',
+      eligibility: { min_house_damage: 'medium_half' },
+      grant: {
+        base_amount: scaled('1'),
+        house_damage_amounts: { total: scaled('3'), large_half: scaled('2'), medium_half: scaled('1') },
+        repeat_hit_bonus: scaled('2'),
+      },
       claim_ttl_seconds: 120, // deliberately short so the demo can show expiry + reversion
     },
   },

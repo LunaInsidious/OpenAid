@@ -11,11 +11,15 @@ OpenAid locks each donor's RLUSD in a separate XRPL Token Escrow per beneficiary
 
 Donors pledge in advance: an amount per programme and their policy. When the coordinator opens a programme, every pledged donor joins at once, with the same ledger-balance check as joining by hand. From then on nothing waits for a person: a resident applies, the policies decide, each donor's signing agent signs its escrow, and the resident claims.
 
+## Track 2: a fast small grant and a slow large tranche on one rail
+
+The city and the prefecture pay small grants on the zone's damage score, so a resident is paid the day they apply. The national tranche is larger and waits for the municipality's survey of the house: the damage certificate (罹災証明). The Mock Government puts the certificate's level (total, large-half, medium-half, half, quasi-half) on the resident's aid wallet as an XRPL credential. The national policy pays by that level. OpenAid reads the level from the ledger when the resident applies, and the worker checks it again before the national `EscrowCreate`. Both tranches use the same application, escrows, deadlines and reversion.
+
 ## What runs where
 
 | Layer (official) | On the XRP Ledger | Off-chain (OpenAid) |
 |---|---|---|
-| Verified eligibility | The Mock Government's own XRPL account issues a `CredentialCreate` (type `OpenAid/VerifiedResident`, no personal data) to each resident's aid wallet, on proof of its identity credential and the wallet's key, and deletes it on revocation. OpenAid reads it from the validated ledger when a resident applies and before every `EscrowCreate`, and refuses without it. | Mock Government issues a signed credential (zone, age band, household). A damage oracle scores each zone. A policy engine decides eligibility and amount. |
+| Verified eligibility | The Mock Government's own XRPL account issues a `CredentialCreate` (type `OpenAid/VerifiedResident`, no personal data) to each resident's aid wallet, on proof of its identity credential and the wallet's key, and deletes it on revocation. It also issues the household's damage certificate as a credential (`OpenAid/HouseDamage/<level>`). OpenAid reads it from the validated ledger when a resident applies and before every `EscrowCreate`, and refuses without it. | Mock Government issues a signed credential (zone, age band, household). A damage oracle scores each zone. A policy engine decides eligibility and amount. |
 | Programmable disbursement | `EscrowCreate` per (donor, beneficiary) with a fixed `Destination`, amount and a PREIMAGE-SHA-256 `Condition`. `EscrowFinish` pays exactly that wallet. | Base grant, severity tiers, elderly and repeat-hit top-ups, household cap. |
 | Layered donor flows | Every escrow is owned by the donor's own account, so each donor's money is traceable to each beneficiary on the ledger. Individual gifts are `Payment`s to a donor's account. | Donor policies, versions, priorities. Gift-to-contribution mapping (memo). |
 | Expiry and reversion | `CancelAfter` on every escrow. After it, `EscrowFinish` fails and `EscrowCancel` returns the tokens to the donor. | A worker submits `EscrowCancel` when the validated ledger's close time passes the deadline. |
@@ -26,7 +30,7 @@ Token: the hackathon's Testnet RLUSD (issuer `rpcFL7MzZvGYFCihoUx9nrhhgAp4nSDdvG
 
 | Party | Trusted for | Not trusted for (the ledger enforces it) |
 |---|---|---|
-| Mock Government (identity provider) | The truth of the attributes it signs: residence zone, age band, household; issuing and deleting the on-ledger eligibility credential. | — |
+| Mock Government (identity provider) | The truth of the attributes it signs: residence zone, age band, household; issuing and deleting the on-ledger eligibility credential; the damage certificate's level. | — |
 | Damage oracle | The zone damage score. Inputs, features, weights and contributions are stored for every assessment and shown to coordinators. | — |
 | Platform operator (API and worker) | Running the policy engine honestly; holding escrow preimages and releasing them on claim; submitting cancels on time. It holds no donor key: it can only ask a donor to sign. | Changing an escrow's destination, amount or deadline after creation; paying a claim after `CancelAfter`; paying the same escrow twice; hiding a created escrow or its result from anyone reading the ledger. |
 | Donors | Funding their account; choosing their own conditions; signing their own escrows (agent or browser). | — |
@@ -54,7 +58,7 @@ What the ledger does **not** guarantee, and we do not claim:
 | Threat | Mitigation | Status |
 |---|---|---|
 | False identity | Credential signed by Mock Government (Ed25519 JWT): issuer, audience, expiry and signature verified; revocation checked at session start. Revocation also deletes the on-ledger eligibility credential, which blocks new allocations and escrows | Implemented, E2E-tested (tampered and revoked credentials rejected; revoked resident's application refused) |
-| Operator faking eligibility | The eligibility credential comes from the government's account, issued only on the resident's identity credential and a signature by the wallet's key | Implemented, E2E-tested (a request signed by another key refused) |
+| Operator faking eligibility | The eligibility credential and the damage certificate come from the government's account; the eligibility credential is issued only on the resident's identity credential and a signature by the wallet's key. The worker checks both on the ledger before each escrow | Implemented, E2E-tested (a request signed by another key refused) |
 | Claiming with someone else's wallet | Challenge signed by the wallet's key before it is bound | Implemented, E2E-tested |
 | Same household applying twice, or concurrently | Stable per-relying-party household pseudonym; row lock on the household's cap; one live allocation per donor and household (unique index) | Implemented, E2E-tested (concurrent applications total exactly the cap) |
 | Donor budget overrun | Budget row lock; budget may not exceed the donor's ledger balance; gifts add only what the ledger shows delivered | Implemented |

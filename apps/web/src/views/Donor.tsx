@@ -1,13 +1,20 @@
 import { useEffect, useState } from 'react';
 import { api, fmtAmount, usePoll, type AppConfig } from '../api';
 import { duration, ErrorLine, Help, MONEY_HELP, SplitBar, StateBadge, TxHash } from '../components';
+import { houseDamageLabel } from '../labels';
 import { SigningRequests } from './SigningRequests';
 
 interface Policy {
   name: string;
   purpose: string;
-  eligibility: { zones?: string[]; min_damage_score?: number; require_age_over_65?: boolean };
-  grant: { base_amount: string; severity_tiers?: { min_score: number; amount: string }[]; elderly_bonus?: string; repeat_hit_bonus?: string };
+  eligibility: { zones?: string[]; min_damage_score?: number; require_age_over_65?: boolean; min_house_damage?: string };
+  grant: {
+    base_amount: string;
+    severity_tiers?: { min_score: number; amount: string }[];
+    elderly_bonus?: string;
+    repeat_hit_bonus?: string;
+    house_damage_amounts?: Record<string, string>;
+  };
   claim_ttl_seconds: number;
 }
 
@@ -194,7 +201,9 @@ function PolicySummary({ policy: p, version, unit }: { policy: Policy; version?:
     p.eligibility.zones ? `地区 ${p.eligibility.zones.join('・')} に住む人` : 'すべての被災地区の人',
     p.eligibility.min_damage_score !== undefined && `地区の被害スコアが ${p.eligibility.min_damage_score} 以上`,
     p.eligibility.require_age_over_65 && '65歳以上',
+    p.eligibility.min_house_damage && `罹災証明が${houseDamageLabel(p.eligibility.min_house_damage)}以上`,
   ].filter(Boolean);
+  const certified = Object.entries(p.grant.house_damage_amounts ?? {});
   const tiers = [...(p.grant.severity_tiers ?? [])].sort((a, b) => b.min_score - a.min_score);
   const ttl = p.claim_ttl_seconds;
   return (
@@ -208,7 +217,17 @@ function PolicySummary({ policy: p, version, unit }: { policy: Policy; version?:
         <dd>{who.join('、')}</dd>
         <dt>金額</dt>
         <dd>
-          基本 {fmtAmount(p.grant.base_amount)} {unit}
+          {certified.length > 0 && (
+            <>
+              罹災証明に応じて {certified.map(([level, amount]) => `${houseDamageLabel(level)} ${fmtAmount(amount)}`).join('、')} {unit}
+              <Help>罹災証明は市町村が住宅を調べて出す証明です。模擬政府が受給者の口座に XRPL Credential として発行し、その区分で額が決まります。証明が出るまでは、この分は給付されません。</Help>
+            </>
+          )}
+          {!(certified.length > 0 && p.eligibility.min_house_damage) && (
+            <>
+              {certified.length > 0 && '、ほかは'}基本 {fmtAmount(p.grant.base_amount)} {unit}
+            </>
+          )}
           {tiers.map((t) => `、スコア ${t.min_score} 以上なら ${fmtAmount(t.amount)}`).join('')}
           {p.grant.elderly_bonus && `、65歳以上は +${fmtAmount(p.grant.elderly_bonus)}`}
           {p.grant.repeat_hit_bonus && `、過去にも被災した地区なら +${fmtAmount(p.grant.repeat_hit_bonus)}`}

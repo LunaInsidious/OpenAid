@@ -3,6 +3,7 @@
  * claims and the current damage assessment, and get back a decision with a full breakdown.
  */
 import { Decimal } from 'decimal.js';
+import { HOUSE_DAMAGE_LEVELS, houseDamageAtLeast, type HouseDamageLevel } from '@openaid/xrpl';
 
 export interface Policy {
   name: string;
@@ -11,12 +12,14 @@ export interface Policy {
     zones?: string[]; // omitted = any zone of the disaster
     min_damage_score?: number;
     require_age_over_65?: boolean;
+    min_house_damage?: HouseDamageLevel; // the household's damage certificate (罹災証明), read from the ledger
   };
   grant: {
     base_amount: string;
     severity_tiers?: { min_score: number; amount: string }[]; // highest matching tier replaces base_amount
     elderly_bonus?: string;
     repeat_hit_bonus?: string;
+    house_damage_amounts?: Partial<Record<HouseDamageLevel, string>>; // the certificate's level replaces base_amount and tiers
   };
   claim_ttl_seconds: number;
 }
@@ -32,6 +35,7 @@ export interface EvalInput {
   claims: VerifiedClaims;
   damage: { assessmentId: number; score: number } | null; // latest assessment of the resident's zone
   repeatHit: boolean; // the zone was also damaged by an earlier disaster
+  houseDamage: HouseDamageLevel | null; // the household's damage certificate on the ledger
 }
 
 export interface Check {
@@ -45,6 +49,7 @@ export interface Decision {
   checks: Check[];
   amount: string; // "0" when not eligible
   breakdown: { label: string; amount: string }[];
+  house_damage?: HouseDamageLevel; // the certificate the decision relied on; the worker re-checks it before locking funds
 }
 
 export function evaluatePolicy(policy: Policy, input: EvalInput): Decision {
@@ -75,22 +80,33 @@ export function evaluatePolicy(policy: Policy, input: EvalInput): Decision {
   if (e.require_age_over_65) {
     checks.push({ name: 'age_over_65', passed: claims.age_over_65, detail: 'issuer-attested age over 65' });
   }
+  if (e.min_house_damage) {
+    checks.push({
+      name: 'house_damage_certified',
+      passed: houseDamageAtLeast(input.houseDamage, e.min_house_damage),
+      detail: `certificate ${input.houseDamage ?? 'none'} >= ${e.min_house_damage}`,
+    });
+  }
 
   const eligible = checks.every((c) => c.passed);
   if (!eligible || !damage) return { eligible: false, checks, amount: '0', breakdown: [] };
 
   const g = policy.grant;
   const tier = [...(g.severity_tiers ?? [])].sort((a, b) => b.min_score - a.min_score).find((t) => damage.score >= t.min_score);
+  const certified = input.houseDamage ? g.house_damage_amounts?.[input.houseDamage] : undefined;
   const breakdown = [
-    tier
-      ? { label: `severity tier (score >= ${tier.min_score})`, amount: tier.amount }
-      : { label: 'base amount', amount: g.base_amount },
+    certified
+      ? { label: `house damage certificate (${input.houseDamage})`, amount: certified }
+      : tier
+        ? { label: `severity tier (score >= ${tier.min_score})`, amount: tier.amount }
+        : { label: 'base amount', amount: g.base_amount },
   ];
   if (g.elderly_bonus && claims.age_over_65) breakdown.push({ label: 'elderly bonus', amount: g.elderly_bonus });
   if (g.repeat_hit_bonus && input.repeatHit) breakdown.push({ label: 'repeat-hit bonus', amount: g.repeat_hit_bonus });
 
   const amount = breakdown.reduce((sum, b) => sum.plus(b.amount), new Decimal(0));
-  return { eligible: true, checks, amount: amount.toFixed(), breakdown };
+  const reliesOnCertificate = Boolean(e.min_house_damage || certified);
+  return { eligible: true, checks, amount: amount.toFixed(), breakdown, ...(reliesOnCertificate ? { house_damage: input.houseDamage! } : {}) };
 }
 
 /** Static validation, run before a policy version is stored. Returns a list of problems. */
@@ -110,6 +126,9 @@ export function validatePolicy(p: unknown): string[] {
       errors.push('eligibility.min_damage_score must be within 0..1');
     }
     if (e.zones !== undefined && (!Array.isArray(e.zones) || e.zones.length === 0)) errors.push('eligibility.zones must be a non-empty array');
+    if (e.min_house_damage !== undefined && !HOUSE_DAMAGE_LEVELS.includes(e.min_house_damage)) {
+      errors.push(`eligibility.min_house_damage must be one of ${HOUSE_DAMAGE_LEVELS.join(', ')}`);
+    }
   }
   const g = policy.grant;
   if (!g || typeof g !== 'object') errors.push('grant is required');
@@ -117,6 +136,10 @@ export function validatePolicy(p: unknown): string[] {
     checkAmount(errors, 'grant.base_amount', g.base_amount);
     if (g.elderly_bonus !== undefined) checkAmount(errors, 'grant.elderly_bonus', g.elderly_bonus);
     if (g.repeat_hit_bonus !== undefined) checkAmount(errors, 'grant.repeat_hit_bonus', g.repeat_hit_bonus);
+    for (const [level, amount] of Object.entries(g.house_damage_amounts ?? {})) {
+      if (!HOUSE_DAMAGE_LEVELS.includes(level as HouseDamageLevel)) errors.push(`grant.house_damage_amounts: unknown level ${level}`);
+      checkAmount(errors, `grant.house_damage_amounts.${level}`, amount);
+    }
     for (const [i, t] of (g.severity_tiers ?? []).entries()) {
       checkAmount(errors, `grant.severity_tiers[${i}].amount`, t.amount);
       if (!(t.min_score >= 0 && t.min_score <= 1)) errors.push(`grant.severity_tiers[${i}].min_score must be within 0..1`);

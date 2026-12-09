@@ -1,5 +1,5 @@
 import { Decimal } from 'decimal.js';
-import { createPreimageCondition } from '@openaid/xrpl';
+import { createPreimageCondition, type HouseDamageLevel } from '@openaid/xrpl';
 import type { Sql, Tx } from '../db/client.js';
 import { evaluatePolicy, type Decision, type Policy, type VerifiedClaims } from '../domain/policy.js';
 import { isRepeatHit, latestAssessment } from './assessments.js';
@@ -54,19 +54,20 @@ async function loadContext(sql: Sql | Tx, beneficiaryId: string, programmeId: st
 }
 
 /** Read-only eligibility preview: same evaluation as apply(), no reservation. */
-export async function previewEligibility(sql: Sql, beneficiaryId: string, programmeId: string) {
+export async function previewEligibility(sql: Sql, beneficiaryId: string, programmeId: string, houseDamage: HouseDamageLevel | null) {
   const { b, p, contributions, damage, repeatHit } = await loadContext(sql, beneficiaryId, programmeId);
   return {
     programmeId: p.id,
     householdCap: p.household_cap,
     damage,
     repeatHit,
+    houseDamage,
     contributions: contributions.map((c) => ({
       contributionId: c.id,
       donor: c.donor_name,
       policyName: c.policy.name,
       policyVersion: c.policy_version,
-      decision: evaluatePolicy(c.policy, { claims: b.attributes, damage, repeatHit }),
+      decision: evaluatePolicy(c.policy, { claims: b.attributes, damage, repeatHit, houseDamage }),
     })),
   };
 }
@@ -75,8 +76,9 @@ export async function previewEligibility(sql: Sql, beneficiaryId: string, progra
  * Evaluate every donor's policy and atomically reserve budget + household cap, then queue one
  * EscrowCreate per allocation. Funds per donor stay separate: one escrow per (donor, household).
  * Concurrency: the household row and each contribution row are locked FOR UPDATE.
+ * `houseDamage` is the household's damage certificate as the caller read it from the ledger.
  */
-export async function apply(sql: Sql, beneficiaryId: string, programmeId: string): Promise<ContributionOutcome[]> {
+export async function apply(sql: Sql, beneficiaryId: string, programmeId: string, houseDamage: HouseDamageLevel | null): Promise<ContributionOutcome[]> {
   return sql.begin(async (tx) => {
     const { b, p, contributions, damage, repeatHit } = await loadContext(tx, beneficiaryId, programmeId);
     if (!p.open) throw new AllocationError('programme is not open');
@@ -89,14 +91,15 @@ export async function apply(sql: Sql, beneficiaryId: string, programmeId: string
 
     const outcomes: ContributionOutcome[] = [];
     for (const c of contributions) {
-      const decision = evaluatePolicy(c.policy, { claims: b.attributes, damage, repeatHit });
+      const decision = evaluatePolicy(c.policy, { claims: b.attributes, damage, repeatHit, houseDamage });
       const base = { contributionId: c.id, donor: c.donor_name, policyVersion: c.policy_version, decision };
       if (!decision.eligible) {
         outcomes.push({ ...base, status: 'not_eligible', amount: '0' });
         continue;
       }
+      // A returned (expired) grant counts too: applying again must not re-open what the deadline closed.
       const existing = await tx`SELECT 1 FROM allocations WHERE contribution_id = ${c.id} AND household_ref = ${b.household_ref}
-                                AND state NOT IN ('failed','reverted')`;
+                                AND state <> 'failed'`;
       if (existing.length) {
         outcomes.push({ ...base, status: 'already_allocated', amount: '0' });
         continue;

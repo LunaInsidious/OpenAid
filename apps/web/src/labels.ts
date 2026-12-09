@@ -6,6 +6,7 @@ const CHECK: Record<string, string> = {
   zone_assessed: '住んでいる地区の被害評価がある',
   min_damage_score: '地区の被害が基準以上',
   age_over_65: '65歳以上',
+  house_damage_certified: '罹災証明の区分が基準以上',
 };
 export const checkLabel = (name: string) => CHECK[name] ?? name;
 
@@ -15,8 +16,20 @@ export function breakdownLabel(label: string): string {
   if (label === 'elderly bonus') return '高齢者加算';
   if (label === 'repeat-hit bonus') return '再被災加算';
   if (label.startsWith('household cap')) return '世帯上限による調整';
+  const cert = /^house damage certificate \((\w+)\)$/.exec(label);
+  if (cert) return `罹災証明（${houseDamageLabel(cert[1]!)}）`;
   return label;
 }
+
+/** 罹災証明の区分（most severe first, as the API orders them). */
+export const HOUSE_DAMAGE: Record<string, string> = {
+  total: '全壊',
+  large_half: '大規模半壊',
+  medium_half: '中規模半壊',
+  half: '半壊',
+  quasi_half: '準半壊',
+};
+export const houseDamageLabel = (level: string) => HOUSE_DAMAGE[level] ?? level;
 
 const APPLY: Record<string, string> = {
   allocated: '支援金を確保しました',

@@ -16,7 +16,7 @@ import { IdentityError, beneficiaryForToken, bindWallet, createSession, issueWal
 import { donorLedgerView, reconcileAllocation } from './services/ledger.js';
 import { contributionSummaries, registerDonor } from './services/donors.js';
 import { GIFT_MEMO_TYPE, GiftError, giftTargets, giftsOf, recordGift } from './services/gifts.js';
-import { hasCredential } from '@openaid/xrpl';
+import { hasCredential, readHouseDamage } from '@openaid/xrpl';
 import { isValidClassicAddress, xrpToDrops } from 'xrpl';
 import { connectXrpl } from './xrpl.js';
 
@@ -70,7 +70,7 @@ app.get('/api/beneficiary/me', async (c) => {
     trustLine = lines.result.lines.some((l) => l.currency === rt.state.token.currency);
     eligibilityCredential = await hasEligibilityCredential(b!.wallet_address);
   }
-  return c.json({ ...b, trustLine, eligibilityCredential });
+  return c.json({ ...b, trustLine, eligibilityCredential, houseDamage: await houseDamageOf(id) });
 });
 
 app.post('/api/beneficiary/wallet/challenge', async (c) => c.json(await issueWalletChallenge(sql, await beneficiaryId(c))));
@@ -80,7 +80,10 @@ app.post('/api/beneficiary/wallet', async (c) => {
   return c.json(await bindWallet(sql, id, await c.req.json()));
 });
 
-app.get('/api/beneficiary/eligibility/:programmeId', async (c) => c.json(await previewEligibility(sql, await beneficiaryId(c), c.req.param('programmeId'))));
+app.get('/api/beneficiary/eligibility/:programmeId', async (c) => {
+  const id = await beneficiaryId(c);
+  return c.json(await previewEligibility(sql, id, c.req.param('programmeId'), await houseDamageOf(id)));
+});
 
 app.post('/api/beneficiary/apply/:programmeId', async (c) => {
   const id = await beneficiaryId(c);
@@ -94,7 +97,7 @@ app.post('/api/beneficiary/apply/:programmeId', async (c) => {
   if (!(await hasEligibilityCredential(me.wallet_address))) {
     throw new AllocationError('the government eligibility credential for this aid wallet is not on the ledger (not yet issued, or revoked)');
   }
-  return c.json(await apply(sql, id, c.req.param('programmeId')));
+  return c.json(await apply(sql, id, c.req.param('programmeId'), await readHouseDamage(rt.gw.client, { issuer: rt.credentialIssuer, subject: me.wallet_address })));
 });
 
 app.get('/api/beneficiary/allocations', async (c) => {
@@ -142,6 +145,14 @@ app.get('/api/programmes/:id/households', async (c) =>
     FROM household_grants h JOIN programmes p ON p.id = h.programme_id WHERE h.programme_id = ${c.req.param('id')} ORDER BY h.committed DESC`,
   ),
 );
+
+/** The household's damage certificate (罹災証明) on the beneficiary's aid wallet, read from the validated ledger (D-19). */
+async function houseDamageOf(beneficiary: string) {
+  const [b] = await sql<{ wallet_address: string | null; wallet_activated_at: Date | null }[]>`
+    SELECT wallet_address, wallet_activated_at FROM beneficiaries WHERE id = ${beneficiary}`;
+  if (!b?.wallet_address || !b.wallet_activated_at) return null;
+  return readHouseDamage(rt.gw.client, { issuer: rt.credentialIssuer, subject: b.wallet_address });
+}
 
 /** The Mock Government's eligibility credential for this wallet, read from the validated ledger (D-16). */
 function hasEligibilityCredential(address: string) {

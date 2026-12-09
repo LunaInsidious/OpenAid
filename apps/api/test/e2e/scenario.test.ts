@@ -3,7 +3,7 @@
  * Requires a freshly seeded aid DB (`make test-e2e` does the reset).
  */
 import postgres from 'postgres';
-import { describe, expect, it, beforeAll } from 'vitest';
+import { afterAll, describe, expect, it, beforeAll } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { Client, Wallet } from 'xrpl';
 import { credentialRequestMessage, hasCredential, nodeClientOptions, signPendingRequests, type PendingRequest } from '@openaid/xrpl';
@@ -73,6 +73,16 @@ async function onboard(residentNumber: string) {
   expect(await hasCredential(xrpl, { issuer: config.credentialIssuer, subject: wallet.address })).toBe(true);
   expect((await api('/api/beneficiary/me', { token })).body.eligibilityCredential).toBe(true);
   return { token, wallet, jti };
+}
+
+/** The municipality's survey result for a household (罹災証明); null withdraws it. Returns once the ledger shows it. */
+async function certify(householdId: string, level: string | null) {
+  const res = await fetch(`${GOV}/damage-certificates/${householdId}`, {
+    method: level ? 'PUT' : 'DELETE',
+    headers: { 'content-type': 'application/json' },
+    ...(level ? { body: JSON.stringify({ level }) } : {}),
+  });
+  expect(res.status).toBe(200);
 }
 
 async function govCredentialRequest(govCredential: string, jti: string, wallet: Wallet, signer: Wallet = wallet) {
@@ -146,6 +156,11 @@ beforeAll(async () => {
   await xrpl.connect();
 }, 30_000);
 
+// The resident DB is shared with the demo stack: leave no damage certificates behind.
+afterAll(async () => {
+  for (const household of ['H-1001', 'H-1002', 'H-1003']) await certify(household, null);
+}, 120_000);
+
 describe('identity', () => {
   it('rejects a tampered credential', async () => {
     const cred = await credentialFor('1002-0001');
@@ -194,14 +209,28 @@ describe('identity', () => {
 });
 
 describe('multi-donor flood relief on XRPL', () => {
-  it('pays one household from 3 donors via separate escrows, capped per household', async () => {
+  it('pays the small grants at once and the large tranche on the damage certificate, from 3 donors via separate escrows', async () => {
+    await certify('H-1002', null); // a household not surveyed yet (earlier runs may have certified it)
     const { token, wallet } = await onboard('1002-0001'); // MK-01 (severe, repeat-hit), under 65
-    const { body: outcomes } = await api('/api/beneficiary/apply/' + PROGRAMME, { method: 'POST', token });
-    const o = byDonor(outcomes);
-    expect(o['contrib-city']).toMatchObject({ status: 'allocated', amount: scaled('1') });
-    expect(o['contrib-prefecture']).toMatchObject({ status: 'allocated', amount: scaled('2') });
-    // 3 base + 2 repeat-hit = 5, clipped to the remaining household cap (6 - 3). Amounts in demo units.
+    const { body: first } = await api('/api/beneficiary/apply/' + PROGRAMME, { method: 'POST', token });
+    const f = byDonor(first);
+    // Fast: the zone score is enough for the city and the prefecture.
+    expect(f['contrib-city']).toMatchObject({ status: 'allocated', amount: scaled('1') });
+    expect(f['contrib-prefecture']).toMatchObject({ status: 'allocated', amount: scaled('2') });
+    // Slow: the national tranche waits for the household's damage certificate.
+    expect(f['contrib-nation'].status).toBe('not_eligible');
+    expect(f['contrib-nation'].decision.checks.find((c: any) => c.name === 'house_damage_certified').passed).toBe(false);
+
+    // The municipality surveys the house: total loss. The certificate lands on the aid wallet as a credential.
+    await certify('H-1002', 'total');
+    expect(await hasCredential(xrpl, { issuer: config.credentialIssuer, subject: wallet.address, type: 'OpenAid/HouseDamage/total' })).toBe(true);
+    expect((await api('/api/beneficiary/me', { token })).body.houseDamage).toBe('total');
+    const { body: second } = await api('/api/beneficiary/apply/' + PROGRAMME, { method: 'POST', token });
+    const o = byDonor(second);
+    expect(o['contrib-city'].status).toBe('already_allocated');
+    // total = 3, + 2 repeat-hit = 5, clipped to the remaining household cap (6 - 3). Amounts in demo units.
     expect(o['contrib-nation']).toMatchObject({ status: 'allocated', amount: scaled('3') });
+    expect(o['contrib-nation'].decision.house_damage).toBe('total');
 
     const locked = await until(() => api<any[]>('/api/beneficiary/allocations', { token }), (r) => r.body.length === 3 && r.body.every((a) => a.state === 'locked'));
     // Each donor funds its own escrow from its own account.
@@ -239,6 +268,7 @@ describe('multi-donor flood relief on XRPL', () => {
   }, 120_000);
 
   it('serialises concurrent applications from the same household', async () => {
+    await certify('H-1001', 'large_half'); // surveyed before the residents registered their wallets
     const [a, b] = await Promise.all([onboard('1001-0001'), onboard('1001-0002')]); // same household H-1001
     const [ra, rb] = await Promise.all([
       api('/api/beneficiary/apply/' + PROGRAMME, { method: 'POST', token: a.token }),
@@ -256,7 +286,7 @@ describe('multi-donor flood relief on XRPL', () => {
     expect(body.every((o: any) => o.status === 'not_eligible')).toBe(true);
   }, 60_000);
 
-  it('applies zone-specific donor conditions (MK-02: city + prefecture, not nation)', async () => {
+  it('applies each donor condition (MK-02: city + prefecture; nation waits for a damage certificate)', async () => {
     const { token } = await onboard('2001-0001');
     mk02Token = token;
     const { body } = await api('/api/beneficiary/apply/' + PROGRAMME, { method: 'POST', token });
@@ -276,6 +306,7 @@ describe('multi-donor flood relief on XRPL', () => {
     expect(updated.status).toBe(200);
 
     const { body: donorBefore } = await api('/api/donors/org-nation');
+    await certify('H-1003', 'medium_half');
     const { token } = await onboard('1003-0001'); // MK-01 household not used by other tests
     const { body: outcomes } = await api('/api/beneficiary/apply/' + PROGRAMME, { method: 'POST', token });
     const nation = byDonor(outcomes)['contrib-nation'];

@@ -4,7 +4,7 @@ import { sign } from 'ripple-keypairs';
 import { credentialRequestMessage } from '@openaid/xrpl/signing';
 import { api, fmtAmount, usePoll, type AppConfig } from '../api';
 import { Deadline, ErrorLine, Help, TxHash } from '../components';
-import { applyLabel, breakdownLabel, checkLabel, RECIPIENT_STATE } from '../labels';
+import { applyLabel, breakdownLabel, checkLabel, houseDamageLabel, RECIPIENT_STATE } from '../labels';
 
 const SESSION_KEY = 'openaid.session';
 // The government's identity credential, kept for this browser session to ask the government for the on-ledger
@@ -19,6 +19,8 @@ interface Me {
   wallet_activated_at: string | null;
   /** The government's eligibility credential for the aid wallet is on the ledger. */
   eligibilityCredential: boolean;
+  /** The household's damage certificate (罹災証明) on the aid wallet, most severe level, or null. */
+  houseDamage: string | null;
   credential_expires: string;
   trustLine: boolean;
 }
@@ -35,6 +37,7 @@ interface Programme {
 interface Allocation {
   id: string;
   programme_id: string;
+  contribution_id: string;
   donor: string;
   amount: string;
   state: string;
@@ -50,6 +53,7 @@ interface Allocation {
 interface Preview {
   damage: { assessmentId: number; score: number } | null;
   repeatHit: boolean;
+  houseDamage: string | null;
   householdCap: string;
   contributions: {
     contributionId: string;
@@ -353,7 +357,7 @@ function ProgrammeList({ token, programmes, rows }: { token: string; programmes:
     <Screen title="申請">
       <ul className="rows">
         {programmes.map((p) => (
-          <ProgrammeRow key={p.id} token={token} p={p} applied={rows.some((a) => a.programme_id === p.id)} />
+          <ProgrammeRow key={p.id} token={token} p={p} mine={rows.filter((a) => a.programme_id === p.id)} />
         ))}
       </ul>
       {programmes.length === 0 && <p className="empty">受け付けている支援はありません</p>}
@@ -361,11 +365,14 @@ function ProgrammeList({ token, programmes, rows }: { token: string; programmes:
   );
 }
 
-function ProgrammeRow({ token, p, applied }: { token: string; p: Programme; applied: boolean }) {
+function ProgrammeRow({ token, p, mine }: { token: string; p: Programme; mine: Allocation[] }) {
   const preview = usePoll(() => api<Preview>(`/api/beneficiary/eligibility/${p.id}`, { token }), 30_000, [token, p.id]);
   const eligible = preview.data?.contributions.filter((c) => c.decision.eligible).length ?? 0;
-  const status = applied
-    ? '申請済み'
+  const more = preview.data ? notYetApplied(preview.data, mine).length : 0;
+  const status = mine.length > 0
+    ? more > 0
+      ? '追加で申請できます'
+      : '申請済み'
     : !preview.data
       ? '確認中'
       : preview.data.contributions.length === 0
@@ -382,7 +389,7 @@ function ProgrammeRow({ token, p, applied }: { token: string; p: Programme; appl
             {p.disaster_name}・{date(p.closes_at)}まで
           </small>
         </span>
-        <span className={`pill-text ${status === '申請できます' ? 'st-go' : ''}`}>{status}</span>
+        <span className={`pill-text ${status.endsWith('申請できます') ? 'st-go' : ''}`}>{status}</span>
         <span className="chev">›</span>
       </a>
     </li>
@@ -415,9 +422,13 @@ function ProgrammeDetail({
   const mine = rows.filter((a) => a.programme_id === p.id);
   const pv = preview.data;
   const unit = config.token.displayName;
-  const eligible = pv?.contributions.filter((c) => c.decision.eligible) ?? [];
+  const eligible = pv ? notYetApplied(pv, mine) : [];
   const total = eligible.reduce((s, c) => s + Number(c.decision.amount), 0);
   const cap = Number(p.household_cap);
+  const capLeft = Math.max(0, cap - mine.filter((a) => !['failed', 'reverted'].includes(a.state)).reduce((s, a) => s + Number(a.amount), 0));
+  const waitsForCertificate = (pv?.contributions ?? []).some(
+    (c) => !c.decision.eligible && c.decision.checks.every((ch) => ch.passed || ch.name === 'house_damage_certified'),
+  );
   const applyNow = async () => {
     setBusy(true);
     setError(null);
@@ -452,6 +463,15 @@ function ProgrammeDetail({
             </dd>
           </>
         )}
+        {pv && (
+          <>
+            <dt>
+              罹災証明
+              <Help>市が住宅の被害を調べて出す証明です。出ると、市があなたの口座あてに台帳へ記録し、それを条件にした支援を申請できるようになります。</Help>
+            </dt>
+            <dd>{pv.houseDamage ? houseDamageLabel(pv.houseDamage) : 'まだ出ていません'}</dd>
+          </>
+        )}
       </dl>
       <h2 className="section">支援する団体ごとの判定</h2>
       <ul className="rows static">
@@ -476,33 +496,35 @@ function ProgrammeDetail({
           </li>
         ))}
       </ul>
-      {mine.length > 0 ? (
+      {eligible.length > 0 && capLeft > 0 ? (
+        <div className="sheet">
+          {mine.length > 0 && <p>申請済みの {mine.length} 件に加えて、受け取れる支援があります。</p>}
+          <div className="sum-line">
+            <span>{mine.length > 0 ? '追加で受け取れる見込み' : '受け取れる見込み'}</span>
+            <strong>
+              {fmtAmount(Math.min(total, capLeft))} {unit}
+            </strong>
+          </div>
+          {total > capLeft && (
+            <p className="fine">
+              合計 {fmtAmount(total)} のうち、1世帯の上限の残り {fmtAmount(capLeft)} までになります。
+            </p>
+          )}
+          <button className="primary block" disabled={busy} onClick={applyNow}>
+            {busy ? '申請中…' : mine.length > 0 ? '追加で申請する' : '申請する'}
+          </button>
+        </div>
+      ) : mine.length > 0 ? (
         <div className="sheet">
           <p>申請済みです（{mine.length}件）。</p>
           <a className="button block" href="#/history">
             受け取り状況を見る
           </a>
         </div>
-      ) : eligible.length > 0 ? (
-        <div className="sheet">
-          <div className="sum-line">
-            <span>受け取れる見込み</span>
-            <strong>
-              {fmtAmount(Math.min(total, cap))} {unit}
-            </strong>
-          </div>
-          {total > cap && (
-            <p className="fine">
-              合計 {fmtAmount(total)} のうち、1世帯の上限 {fmtAmount(cap)} までになります。
-            </p>
-          )}
-          <button className="primary block" disabled={busy} onClick={applyNow}>
-            {busy ? '申請中…' : '申請する'}
-          </button>
-        </div>
       ) : (
-        pv && <p className="empty">今回は対象になりません。判定に心当たりがない場合は、南川市 災害対策本部の窓口にお問い合わせください。</p>
+        pv && !waitsForCertificate && <p className="empty">今回は対象になりません。判定に心当たりがない場合は、南川市 災害対策本部の窓口にお問い合わせください。</p>
       )}
+      {waitsForCertificate && <p className="fine">罹災証明が出ると、受け取れる支援が増えます。証明が出たら、この画面から追加で申請できます。</p>}
       {outcomes && (
         <ul className="fine">
           {outcomes.map((o) => (
@@ -515,6 +537,12 @@ function ProgrammeDetail({
       <ErrorLine error={error ?? preview.error} />
     </Screen>
   );
+}
+
+/** Contributions the resident qualifies for now and has not received an allocation from (e.g. after a damage certificate). */
+function notYetApplied(pv: Preview, mine: Allocation[]) {
+  const live = new Set(mine.filter((a) => a.state !== 'failed').map((a) => a.contribution_id));
+  return pv.contributions.filter((c) => c.decision.eligible && !live.has(c.contributionId));
 }
 
 function History({ config, rows, programmes }: { config: AppConfig; rows: Allocation[]; programmes: Programme[] }) {
@@ -677,6 +705,11 @@ function WalletScreen({ config, me, rows }: { config: AppConfig; me: Me; rows: A
           <Help>本人確認が済んだことを示す証明（XRPL Credential）です。市（模擬政府）がこの口座あてに台帳へ記録しました。氏名や住所などの個人情報は含みません。給付のたびに、この証明が台帳にあるかを確かめます。資格が取り消されると、市が台帳から消します。</Help>
         </dt>
         <dd>{me.eligibilityCredential ? '登録済み' : '未登録'}</dd>
+        <dt>
+          罹災証明
+          <Help>市が住宅の被害を調べて出す証明です。市（模擬政府）がこの口座あてに、全壊・半壊などの区分だけを台帳へ記録します。</Help>
+        </dt>
+        <dd>{me.houseDamage ? houseDamageLabel(me.houseDamage) : 'まだ出ていません'}</dd>
         <dt>鍵の保管場所</dt>
         <dd>この端末のブラウザ</dd>
       </dl>

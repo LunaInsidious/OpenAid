@@ -29,3 +29,20 @@ CREATE TABLE IF NOT EXISTS xrpl_credentials (
   deleted_at   timestamptz,
   PRIMARY KEY (jti, address)
 );
+-- Damage certificates (罹災証明) per household: the municipality's survey of the dwelling (D-19).
+CREATE TABLE IF NOT EXISTS damage_certificates (
+  household_id  text PRIMARY KEY REFERENCES households(id),
+  level         text NOT NULL CHECK (level IN ('total','large_half','medium_half','half','quasi_half')),
+  issued_at     timestamptz NOT NULL DEFAULT now()
+);
+-- The certificate's credential on each live aid wallet of the household's residents.
+CREATE TABLE IF NOT EXISTS xrpl_damage_credentials (
+  address       text NOT NULL,
+  level         text NOT NULL,
+  household_id  text NOT NULL REFERENCES households(id),
+  create_hash   text NOT NULL,
+  delete_hash   text,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  deleted_at    timestamptz,
+  PRIMARY KEY (address, level)
+);

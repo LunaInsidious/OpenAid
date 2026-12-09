@@ -39,3 +39,27 @@ export async function hasCredential(client: Client, p: { issuer: string; subject
     throw err;
   }
 }
+
+/**
+ * Household damage certificate (罹災証明): the municipality's survey result for the household's dwelling,
+ * issued as one credential per level. Most severe first. The level is the only data on the ledger.
+ */
+export const HOUSE_DAMAGE_LEVELS = ['total', 'large_half', 'medium_half', 'half', 'quasi_half'] as const;
+export type HouseDamageLevel = (typeof HOUSE_DAMAGE_LEVELS)[number];
+
+export function houseDamageCredentialType(level: HouseDamageLevel): string {
+  return `OpenAid/HouseDamage/${level}`;
+}
+
+/** The most severe damage-certificate level the issuer holds on the ledger for the subject, or null. */
+export async function readHouseDamage(client: Client, p: { issuer: string; subject: string }): Promise<HouseDamageLevel | null> {
+  for (const level of HOUSE_DAMAGE_LEVELS) {
+    if (await hasCredential(client, { ...p, type: houseDamageCredentialType(level) })) return level;
+  }
+  return null;
+}
+
+/** True when `level` is at least as severe as `min`. */
+export function houseDamageAtLeast(level: HouseDamageLevel | null, min: HouseDamageLevel): boolean {
+  return level !== null && HOUSE_DAMAGE_LEVELS.indexOf(level) <= HOUSE_DAMAGE_LEVELS.indexOf(min);
+}

@@ -8,6 +8,7 @@ import { BeneficiaryView } from './views/Beneficiary';
 import { CoordinatorView } from './views/Coordinator';
 import { DonorView } from './views/Donor';
 import { GiveView } from './views/Give';
+import { GovOfficeView } from './views/GovOffice';
 
 /**
  * Each actor uses their own application at its own URL, signed in as themselves. Nothing links one
@@ -44,6 +45,12 @@ export function App() {
           {() => <AuditorView />}
         </OrgGate>
       );
+    case '/gov':
+      return (
+        <OrgGate portal="gov" product="南川市 罹災証明（模擬政府）" config={c} orgs={[['mock-gov-city', '南川市 税務課 家屋調査係']]} note="市の職員アカウント">
+          {() => <GovOfficeView config={c} />}
+        </OrgGate>
+      );
     default:
       return <DemoIndex config={c} />;
   }
@@ -66,7 +73,7 @@ function DonorPortal({ config }: { config: AppConfig }) {
   );
 }
 
-type Portal = 'aid' | 'donor' | 'coordinator' | 'audit' | 'give';
+type Portal = 'aid' | 'donor' | 'coordinator' | 'audit' | 'give' | 'gov';
 
 function Shell({ portal, product, config, user, onLogout, children }: { portal: Portal; product: string; config: AppConfig; user?: string; onLogout?: () => void; children: ReactNode }) {
   useEffect(() => {
@@ -218,6 +225,7 @@ const PORTALS: [string, string, string, string][] = [
   ['/give', '個人の寄付者', 'OpenAid 寄付', '支援団体の支援に、自分のウォレットから寄付して行き先を確かめる'],
   ['/coordinator', '自治体の災害対策本部', 'OpenAid 運営管理', '地区ごとの被害評価と、支援全体の進み具合を見る'],
   ['/audit', '独立監査人', 'OpenAid 監査', 'すべての給付が XRPL 台帳と一致しているかを確かめる'],
+  ['/gov', '市役所（模擬政府）', '南川市 罹災証明', '住宅の被害調査の結果を登録し、罹災証明を住民の口座に記録する'],
 ];
 
 function DemoIndex({ config }: { config: AppConfig }) {
