@@ -57,11 +57,11 @@
 - Indexer、チェックポイント、欠落の補完
 - XRPL との通信切断時の E2E テスト、Worker 再起動時の E2E テスト（設計上は hash で確定判定する作りだが、テストはまだない）
 - Playwright による UI の E2E テスト（今回はブラウザ自動操作で手動確認した）
-- 公式提出要件との最終照合（公式ページの全文はまだ確認していない）
+- 公式提出要件で欠けているもの（`docs/fit-gap.md`）: デモ動画、前提条件と脅威モデルの説明文書、公式のテスト RLUSD での Testnet 動作確認
 
 ## 次に改善すべきこと
-1. 公式要件の Fit & Gap（公式ページの確認。提出物・締め切り・審査基準）
-2. 公式のテスト RLUSD（`rpcFL7…`）で `make test-e2e NETWORK=testnet` を通す。ドナー口座への RLUSD は tryrlusd.com から手動で送る（D-01）
-3. 災害登録 → プロジェクト作成 → 支援団体の参加の流れを E2E に追加
-4. Worker のクラッシュ・再起動、XRPL 切断の結合テスト
-5. Indexer（account_tx の backfill）と、不整合の自動修復
+締め切りは 12/11 23:59 JST。優先順位は `docs/fit-gap.md` の最後の節に従う。
+1. 公式のテスト RLUSD（`rpcFL7…`）で `make test-e2e NETWORK=testnet` を通す。ドナー口座への RLUSD は tryrlusd.com から手動で送る（D-01）
+2. 災害登録 → プロジェクト作成 → 支援団体の参加の流れを E2E に追加
+3. Worker のクラッシュ・再起動、XRPL 切断の結合テスト
+4. Indexer（account_tx の backfill）と、不整合の自動修復
