@@ -1,8 +1,8 @@
 import { assessZone, type Observation, type SourceKind } from '../domain/oracle.js';
-import type { Sql } from '../db/client.js';
+import type { Sql, Tx } from '../db/client.js';
 import { audit } from './audit.js';
 
-export async function runAssessment(sql: Sql, disasterId: string, zoneCode: string, actor: string) {
+export async function runAssessment(sql: Sql | Tx, disasterId: string, zoneCode: string, actor: string) {
   const rows = await sql<{ id: string; source: SourceKind; payload: Record<string, number> }[]>`
     SELECT id, source, payload FROM zone_observations WHERE disaster_id = ${disasterId} AND zone_code = ${zoneCode}`;
   const observations: Observation[] = rows.map((r) => ({ id: Number(r.id), source: r.source, payload: r.payload }));

@@ -17,6 +17,13 @@ if [[ "$XRPL_NETWORK" == local ]]; then
   export XRPL_STATE_FILE="$PWD/.local/xrpl-state.e2e.json"
 else
   export XRPL_STATE_FILE="$PWD/.local/xrpl-state.${XRPL_NETWORK}.json"
+  # Two workers on separate DBs would sign for the same accounts and collide on Sequence.
+  # Capture first: piping into `grep -q` SIGPIPEs services.sh, which pipefail turns into "no match".
+  demo_status="$(./scripts/services.sh status)"
+  if grep -q '^worker: running' <<<"$demo_status"; then
+    echo "on $XRPL_NETWORK the e2e shares the demo's XRPL accounts; stop the demo worker first (./scripts/services.sh stop)" >&2
+    exit 1
+  fi
 fi
 MOCKGOV_URL="$(grep '^MOCKGOV_URL=' .env | cut -d= -f2-)"
 curl -sf "$MOCKGOV_URL/.well-known/jwks.json" >/dev/null || { echo "Mock Government is not reachable at $MOCKGOV_URL; run make up first" >&2; exit 1; }
@@ -24,9 +31,8 @@ curl -sf "$MOCKGOV_URL/.well-known/jwks.json" >/dev/null || { echo "Mock Governm
 PSQL=(docker compose -f infra/compose.yaml exec -T postgres psql -U openaid -d aid -q)
 "${PSQL[@]}" -c "DROP DATABASE IF EXISTS ${E2E_DB} WITH (FORCE)" -c "CREATE DATABASE ${E2E_DB}"
 
-if [[ "$XRPL_NETWORK" == local ]]; then
-  (cd packages/xrpl && npx tsx scripts/bootstrap.ts ../../infra/xrpl/local.yaml "$XRPL_STATE_FILE")
-fi
+# Idempotent. On test networks it also refills XRP the previous runs spent (operator: wallet activations).
+(cd packages/xrpl && npx tsx scripts/bootstrap.ts "../../infra/xrpl/${XRPL_NETWORK}.yaml" "$XRPL_STATE_FILE")
 pnpm --filter @openaid/api -s migrate
 pnpm --filter @openaid/api -s seed
 

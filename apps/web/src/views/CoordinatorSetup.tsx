@@ -1,0 +1,284 @@
+import { useState } from 'react';
+import { api, fmtAmount, usePoll } from '../api';
+import { Card, ErrorLine } from '../components';
+
+export interface Disaster {
+  id: string;
+  name: string;
+  occurred_at: string;
+}
+
+interface Programme {
+  id: string;
+  disaster_id: string;
+  name: string;
+  household_cap: string;
+  opens_at: string;
+  closes_at: string;
+  open: boolean;
+}
+
+interface JmaArea {
+  code: string;
+  name: string;
+  peakLevel: number;
+}
+
+interface ZoneRow {
+  code: string;
+  name: string;
+  affected: boolean;
+  jmaAreaCode: string;
+  fieldReports: string;
+  rainfall: string;
+}
+
+const LOCAL_ISO = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+
+export function NewDisaster({ orgId, onCreated }: { orgId: string; onCreated: (id: string) => void }) {
+  const cityZones = usePoll(() => api<{ code: string; name: string }[]>('/api/city/zones'), 600_000, []);
+  const areas = usePoll(() => api<JmaArea[]>('/api/jma/areas'), 600_000, []);
+  const [name, setName] = useState('');
+  const [occurredAt, setOccurredAt] = useState(() => LOCAL_ISO(new Date()));
+  const [rows, setRows] = useState<Record<string, ZoneRow>>({});
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const row = (z: { code: string; name: string }): ZoneRow => rows[z.code] ?? { ...z, affected: false, jmaAreaCode: '', fieldReports: '', rainfall: '' };
+  const update = (z: { code: string; name: string }, patch: Partial<ZoneRow>) => setRows({ ...rows, [z.code]: { ...row(z), ...patch } });
+  const sources = (r: ZoneRow) => [r.jmaAreaCode, r.fieldReports, r.rainfall].filter(Boolean).length;
+  const affected = (cityZones.data ?? []).map(row).filter((r) => r.affected);
+
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const num = (v: string) => (v === '' ? undefined : Number(v));
+      const r = await api<{ id: string }>('/api/disasters', {
+        method: 'POST',
+        org: orgId,
+        body: {
+          name,
+          occurredAt: new Date(occurredAt).toISOString(),
+          zones: affected.map((z) => ({
+            code: z.code,
+            jmaAreaCode: z.jmaAreaCode || undefined,
+            fieldReportsPer100: num(z.fieldReports),
+            rainfallMm24h: num(z.rainfall),
+          })),
+        },
+      });
+      onCreated(r.id);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card title="災害を登録">
+      <div className="form-grid">
+        <label>
+          名前
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="2026年12月 南川 河川洪水" />
+        </label>
+        <label>
+          発生日時
+          <input type="datetime-local" value={occurredAt} onChange={(e) => setOccurredAt(e.target.value)} />
+          <small className="muted">気象庁の洪水予報はこの日時以降のものを取り込みます</small>
+        </label>
+      </div>
+      <table className="zone-grid">
+        <thead>
+          <tr>
+            <th>被災した地区</th>
+            <th>連携する河川（気象庁 指定河川洪水予報）</th>
+            <th>被害の受付件数（100世帯あたり）</th>
+            <th>24時間雨量（mm）</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {(cityZones.data ?? []).map((z) => {
+            const r = row(z);
+            return (
+              <tr key={z.code}>
+                <td>
+                  <label>
+                    <input type="checkbox" checked={r.affected} onChange={(e) => update(z, { affected: e.target.checked })} /> {z.code} {z.name}
+                  </label>
+                </td>
+                <td>
+                  <select disabled={!r.affected} value={r.jmaAreaCode} onChange={(e) => update(z, { jmaAreaCode: e.target.value })}>
+                    <option value="">なし</option>
+                    {(areas.data ?? []).map((a) => (
+                      <option key={a.code} value={a.code}>
+                        {a.name}（最大 レベル{a.peakLevel}）
+                      </option>
+                    ))}
+                  </select>
+                </td>
+                <td>
+                  <input disabled={!r.affected} inputMode="decimal" value={r.fieldReports} onChange={(e) => update(z, { fieldReports: e.target.value })} />
+                </td>
+                <td>
+                  <input disabled={!r.affected} inputMode="decimal" value={r.rainfall} onChange={(e) => update(z, { rainfall: e.target.value })} />
+                </td>
+                <td className="small muted">{r.affected && (sources(r) >= 2 ? '登録時に評価' : 'データ不足（2種類以上で評価）')}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <div className="toolbar">
+        <button className="primary" disabled={busy || !name || affected.length === 0} onClick={submit}>
+          {busy ? '登録中…' : '登録して被害を評価'}
+        </button>
+      </div>
+      <ErrorLine error={error} />
+    </Card>
+  );
+}
+
+export function Programmes({ orgId, disaster }: { orgId: string; disaster: Disaster }) {
+  const programmes = usePoll(() => api<Programme[]>('/api/programmes'), 10_000, []);
+  const [creating, setCreating] = useState(false);
+  const [open, setOpen] = useState<string | null>(null);
+  const mine = (programmes.data ?? []).filter((p) => p.disaster_id === disaster.id);
+  return (
+    <Card
+      title={`支援プロジェクト（${mine.length}件）`}
+      actions={
+        <button aria-expanded={creating} onClick={() => setCreating(!creating)}>
+          {creating ? '閉じる' : '支援プロジェクトを作成'}
+        </button>
+      }
+    >
+      {creating && (
+        <NewProgramme
+          orgId={orgId}
+          disaster={disaster}
+          onCreated={() => {
+            setCreating(false);
+            void programmes.refresh();
+          }}
+        />
+      )}
+      {mine.length === 0 ? (
+        <p className="muted">まだありません</p>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th>名前</th>
+              <th>受付期間</th>
+              <th className="num">1世帯の上限</th>
+              <th>状態</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {mine.map((p) => (
+              <tr key={p.id}>
+                <td>{p.name}</td>
+                <td>
+                  {new Date(p.opens_at).toLocaleDateString('ja-JP')}〜{new Date(p.closes_at).toLocaleDateString('ja-JP')}
+                </td>
+                <td className="num">{fmtAmount(p.household_cap)}</td>
+                <td>{p.open ? '受付中' : '受付終了'}</td>
+                <td>
+                  <button aria-expanded={open === p.id} onClick={() => setOpen(open === p.id ? null : p.id)}>
+                    {open === p.id ? '閉じる' : '世帯ごとの給付'}
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {open && <Households programmeId={open} />}
+    </Card>
+  );
+}
+
+function NewProgramme({ orgId, disaster, onCreated }: { orgId: string; disaster: Disaster; onCreated: () => void }) {
+  const [name, setName] = useState('');
+  const [cap, setCap] = useState('');
+  const [closesAt, setClosesAt] = useState(() => LOCAL_ISO(new Date(Date.now() + 90 * 86_400_000)).slice(0, 10));
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api('/api/programmes', {
+        method: 'POST',
+        org: orgId,
+        body: { disasterId: disaster.id, name, householdCap: cap, closesAt: new Date(`${closesAt}T23:59:59`).toISOString() },
+      });
+      onCreated();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="form">
+      <div className="form-grid">
+        <label>
+          名前
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="生活再建支援" />
+        </label>
+        <label>
+          1世帯の上限
+          <input inputMode="decimal" value={cap} onChange={(e) => setCap(e.target.value)} placeholder="0.06" />
+          <small className="muted">すべての支援団体の合計で、1世帯がこの額まで</small>
+        </label>
+        <label>
+          受付の締め切り
+          <input type="date" value={closesAt} onChange={(e) => setClosesAt(e.target.value)} />
+        </label>
+      </div>
+      <button className="primary" disabled={busy || !name || !cap} onClick={submit}>
+        {busy ? '作成中…' : '作成して受付を開始'}
+      </button>
+      <p className="muted small">作成すると、支援団体のポータルに参加募集として表示されます。被災者が申請できるのは、支援団体が参加してからです。</p>
+      <ErrorLine error={error} />
+    </div>
+  );
+}
+
+function Households({ programmeId }: { programmeId: string }) {
+  const households = usePoll(
+    () => api<{ household: string; committed: string; household_cap: string; disbursed: string }[]>(`/api/programmes/${programmeId}/households`),
+    3000,
+    [programmeId],
+  );
+  const rows = households.data ?? [];
+  if (rows.length === 0) return <p className="muted">まだ申請はありません</p>;
+  return (
+    <table>
+      <thead>
+        <tr>
+          <th>世帯（仮名）</th>
+          <th className="num">割り当て済み</th>
+          <th className="num">給付済み</th>
+          <th className="num">上限</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((h) => (
+          <tr key={h.household}>
+            <td>
+              <code>{h.household}</code>
+            </td>
+            <td className="num">{fmtAmount(h.committed)}</td>
+            <td className="num">{fmtAmount(h.disbursed)}</td>
+            <td className="num">{fmtAmount(h.household_cap)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}

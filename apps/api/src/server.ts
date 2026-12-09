@@ -7,6 +7,9 @@ import { validatePolicy } from './domain/policy.js';
 import { requireEnv } from './env.js';
 import { AllocationError, apply, claim, previewEligibility } from './services/allocations.js';
 import { runAssessment } from './services/assessments.js';
+import { CITY_ZONES } from './domain/city.js';
+import { JMA_ARCHIVE_ROOT, loadFloodForecasts } from './services/jma.js';
+import { addBudget, createDisaster, createProgramme, joinProgramme, SetupError } from './services/setup.js';
 import { audit } from './services/audit.js';
 import { IdentityError, beneficiaryForToken, bindWallet, createSession, issueWalletChallenge } from './services/identity.js';
 import { donorLedgerView, reconcileAllocation } from './services/ledger.js';
@@ -18,7 +21,7 @@ app.use('/api/*', cors({ origin: requireEnv('WEB_ORIGIN'), allowHeaders: ['conte
 
 app.onError((err, c) => {
   if (err instanceof IdentityError) return c.json({ error: err.message }, 401);
-  if (err instanceof AllocationError) return c.json({ error: err.message }, 409);
+  if (err instanceof AllocationError || err instanceof SetupError) return c.json({ error: err.message }, 409);
   if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
   console.error(err);
   return c.json({ error: 'internal error' }, 500);
@@ -67,9 +70,7 @@ app.post('/api/beneficiary/wallet', async (c) => {
   return c.json(await bindWallet(sql, id, await c.req.json()));
 });
 
-app.get('/api/beneficiary/eligibility/:programmeId', async (c) =>
-  c.json(await previewEligibility(sql, await beneficiaryId(c), c.req.param('programmeId'))),
-);
+app.get('/api/beneficiary/eligibility/:programmeId', async (c) => c.json(await previewEligibility(sql, await beneficiaryId(c), c.req.param('programmeId'))));
 
 app.post('/api/beneficiary/apply/:programmeId', async (c) => {
   const id = await beneficiaryId(c);
@@ -98,7 +99,9 @@ app.post('/api/beneficiary/claim', async (c) => {
 // ---------- Coordinator ----------
 
 app.get('/api/programmes', async (c) =>
-  c.json(await sql`SELECT p.*, d.name AS disaster_name FROM programmes p JOIN disasters d ON d.id = p.disaster_id ORDER BY p.opens_at`),
+  c.json(
+    await sql`SELECT p.*, d.name AS disaster_name, (now() BETWEEN p.opens_at AND p.closes_at) AS open FROM programmes p JOIN disasters d ON d.id = p.disaster_id ORDER BY p.opens_at DESC`,
+  ),
 );
 
 app.get('/api/disasters', async (c) => c.json(await sql`SELECT * FROM disasters ORDER BY occurred_at DESC`));
@@ -111,20 +114,77 @@ app.get('/api/disasters/:id/zones', async (c) => {
     FROM zones z
     LEFT JOIN LATERAL (SELECT * FROM damage_assessments a WHERE a.disaster_id = z.disaster_id AND a.zone_code = z.code ORDER BY id DESC LIMIT 1) a ON true
     WHERE z.disaster_id = ${disasterId} ORDER BY z.code`;
-  const observations = await sql`SELECT id, zone_code, source, payload, provenance, observed_at FROM zone_observations WHERE disaster_id = ${disasterId} ORDER BY id`;
+  const observations =
+    await sql`SELECT id, zone_code, source, payload, provenance, observed_at FROM zone_observations WHERE disaster_id = ${disasterId} ORDER BY id`;
   return c.json({ zones, observations });
 });
 
-app.post('/api/disasters/:id/zones/:code/assess', async (c) =>
-  c.json(await runAssessment(sql, c.req.param('id'), c.req.param('code'), 'coordinator')),
-);
+app.post('/api/disasters/:id/zones/:code/assess', async (c) => c.json(await runAssessment(sql, c.req.param('id'), c.req.param('code'), 'coordinator')));
 
 app.get('/api/programmes/:id/households', async (c) =>
-  c.json(await sql`
+  c.json(
+    await sql`
     SELECT left(h.household_ref, 8) AS household, h.committed, p.household_cap,
       (SELECT coalesce(sum(amount),0) FROM allocations a WHERE a.programme_id = h.programme_id AND a.household_ref = h.household_ref AND a.state = 'disbursed') AS disbursed
-    FROM household_grants h JOIN programmes p ON p.id = h.programme_id WHERE h.programme_id = ${c.req.param('id')} ORDER BY h.committed DESC`),
+    FROM household_grants h JOIN programmes p ON p.id = h.programme_id WHERE h.programme_id = ${c.req.param('id')} ORDER BY h.committed DESC`,
+  ),
 );
+
+/** Prototype authorisation: the acting organisation comes from the portal login (x-demo-org), checked against its roles. */
+async function actingOrg(c: Context, role: 'coordinator' | 'donor') {
+  const id = c.req.header('x-demo-org');
+  const [org] = id
+    ? await sql<{ id: string; xrpl_address: string | null }[]>`SELECT id, xrpl_address FROM organizations WHERE id = ${id} AND ${role} = ANY(roles)`
+    : [];
+  if (!org) throw new HTTPException(403, { message: `${role} organisation required` });
+  return org;
+}
+
+async function ledgerBalance(address: string) {
+  const { token } = rt.state;
+  const lines = await rt.gw.client.request({ command: 'account_lines', account: address, peer: token.issuer, ledger_index: 'validated' });
+  const line = lines.result.lines.find((l) => l.currency === token.currency);
+  if (!line) throw new SetupError(`donor account has no ${token.displayName} trust line`);
+  return line.balance;
+}
+
+app.get('/api/city/zones', (c) => c.json(CITY_ZONES));
+
+/** Forecast areas present in the JMA archive with the highest level each reached, for linking zones to real rivers. */
+app.get('/api/jma/areas', async (c) => {
+  const { reports } = await loadFloodForecasts(JMA_ARCHIVE_ROOT);
+  const areas = new Map<string, { code: string; name: string; peakLevel: number; lastReportedAt: Date }>();
+  for (const r of reports) {
+    const a = areas.get(r.areaCode) ?? { code: r.areaCode, name: r.areaName, peakLevel: 0, lastReportedAt: r.reportedAt };
+    areas.set(r.areaCode, {
+      ...a,
+      peakLevel: Math.max(a.peakLevel, r.level),
+      lastReportedAt: r.reportedAt > a.lastReportedAt ? r.reportedAt : a.lastReportedAt,
+    });
+  }
+  return c.json([...areas.values()].sort((a, b) => a.code.localeCompare(b.code)));
+});
+
+app.post('/api/disasters', async (c) => {
+  const org = await actingOrg(c, 'coordinator');
+  return c.json(await createDisaster(sql, `org:${org.id}`, await c.req.json()));
+});
+
+app.post('/api/programmes', async (c) => {
+  const org = await actingOrg(c, 'coordinator');
+  return c.json(await createProgramme(sql, `org:${org.id}`, await c.req.json()));
+});
+
+app.post('/api/contributions', async (c) => {
+  const org = await actingOrg(c, 'donor');
+  return c.json(await joinProgramme(sql, org.id, await ledgerBalance(org.xrpl_address!), await c.req.json()));
+});
+
+app.post('/api/contributions/:id/budget', async (c) => {
+  const org = await actingOrg(c, 'donor');
+  const { amount } = await c.req.json<{ amount: string }>();
+  return c.json(await addBudget(sql, org.id, await ledgerBalance(org.xrpl_address!), c.req.param('id'), amount));
+});
 
 // ---------- Donor ----------
 
@@ -135,7 +195,7 @@ app.get('/api/donors/:orgId', async (c) => {
   const [org] = await sql<{ id: string; name: string; xrpl_address: string }[]>`SELECT id, name, xrpl_address FROM organizations WHERE id = ${orgId}`;
   if (!org) throw new HTTPException(404, { message: 'unknown donor' });
   const contributions = await sql`
-    SELECT c.id, c.programme_id, c.budget, c.policy_version, pv.policy,
+    SELECT c.id, c.programme_id, p.name AS programme_name, c.budget, c.policy_version, pv.policy,
       coalesce(sum(a.amount) FILTER (WHERE a.state IN ('reserved','locking')), 0) AS reserved,
       coalesce(sum(a.amount) FILTER (WHERE a.state IN ('locked','disbursing','expired','reverting')), 0) AS locked,
       coalesce(sum(a.amount) FILTER (WHERE a.state = 'disbursed'), 0) AS disbursed,
@@ -144,9 +204,11 @@ app.get('/api/donors/:orgId', async (c) => {
       c.budget - coalesce(sum(a.amount) FILTER (WHERE a.state NOT IN ('failed','reverted')), 0) AS available
     FROM contributions c
     JOIN policy_versions pv ON pv.contribution_id = c.id AND pv.version = c.policy_version
+    JOIN programmes p ON p.id = c.programme_id
     LEFT JOIN allocations a ON a.contribution_id = c.id
     WHERE c.donor_org_id = ${orgId}
-    GROUP BY c.id, pv.policy`;
+    GROUP BY c.id, p.name, p.opens_at, pv.policy
+    ORDER BY p.opens_at DESC`;
   const ledger = await donorLedgerView(rt, sql, org.xrpl_address);
   return c.json({ org, contributions, ledger });
 });
@@ -188,7 +250,14 @@ app.get('/api/xrpl/tx/:hash', async (c) => {
     type: m.Memo.MemoType ? Buffer.from(m.Memo.MemoType, 'hex').toString('utf8') : null,
     data: m.Memo.MemoData ? Buffer.from(m.Memo.MemoData, 'hex').toString('utf8') : null,
   }));
-  return c.json({ hash: r.result.hash, validated: r.result.validated, ledgerIndex: r.result.ledger_index, result: (r.result.meta as { TransactionResult: string }).TransactionResult, tx, decodedMemos: memos });
+  return c.json({
+    hash: r.result.hash,
+    validated: r.result.validated,
+    ledgerIndex: r.result.ledger_index,
+    result: (r.result.meta as { TransactionResult: string }).TransactionResult,
+    tx,
+    decodedMemos: memos,
+  });
 });
 
 app.get('/api/audit/logs', async (c) => c.json(await sql`SELECT * FROM audit_logs ORDER BY id DESC LIMIT 200`));
@@ -206,7 +275,8 @@ function allocationRows(where: ReturnType<typeof sql>) {
 }
 
 const port = Number(requireEnv('API_PORT'));
-// Loopback only: donor/coordinator/auditor routes trust the UI role switcher (x-demo-org header), which
+// Reachable from loopback only (BIND_HOST=127.0.0.1, or 0.0.0.0 inside the container whose port compose
+// publishes on host loopback): donor/coordinator/auditor routes trust the UI role switcher (x-demo-org header), which
 // anyone who can reach the API could spoof. Real organisation auth is required before exposing it.
-serve({ fetch: app.fetch, port, hostname: '127.0.0.1' });
+serve({ fetch: app.fetch, port, hostname: requireEnv('BIND_HOST') });
 console.log(`aid api listening on :${port} (${rt.state.network})`);

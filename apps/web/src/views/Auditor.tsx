@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { api, fmtAmount, usePoll } from '../api';
 import { Card, StateBadge, TxHash } from '../components';
+import { breakdownLabel, checkLabel } from '../labels';
 
 interface Allocation {
   id: string;
@@ -31,27 +32,51 @@ export function AuditorView() {
   const logs = usePoll(() => api<{ id: number; at: string; actor: string; action: string; subject: string | null; data: unknown }[]>('/api/audit/logs'), 3000, []);
   const [verified, setVerified] = useState<Record<string, Verify>>({});
   const [detail, setDetail] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
 
   const run = async (id: string) => {
     const r = await api<Verify>(`/api/audit/allocations/${id}/verify`);
     setVerified((v) => ({ ...v, [id]: r }));
   };
   const verifyAll = async () => {
-    for (const a of rows.data ?? []) await run(a.id);
+    setChecking(true);
+    try {
+      for (const a of rows.data ?? []) await run(a.id);
+    } finally {
+      setChecking(false);
+    }
   };
+  const results = Object.values(verified);
+  const okCount = results.filter((v) => v.consistent).length;
+  const badCount = results.filter((v) => v.consistent === false).length;
+  const total = rows.data?.length ?? 0;
 
   return (
     <>
-      <Card title="全給付の追跡（ドナー → Escrow → 受給アドレス）" actions={<button className="primary" onClick={verifyAll}>全件をXRPL台帳と突合</button>}>
+      <Card
+        title={`給付一覧（${total}件）`}
+        actions={
+          <button className="primary" disabled={checking || total === 0} onClick={verifyAll}>
+            {checking ? '照合中…' : '全件を台帳と照合'}
+          </button>
+        }
+      >
+        {results.length > 0 && (
+          <p className={`audit-summary ${badCount ? 'warn' : 'ok'}`}>
+            照合結果：{results.length}件中 {okCount}件一致{badCount ? `、${badCount}件不一致` : ''}
+            {results.length - okCount - badCount > 0 && <span className="muted">（{results.length - okCount - badCount}件は処理中で未確定）</span>}
+          </p>
+        )}
+        <div className="scroll">
         <table>
           <thead>
             <tr>
               <th>ドナー</th>
               <th>受給者（仮名）</th>
               <th>金額</th>
-              <th>状態（DB）</th>
-              <th>根拠</th>
-              <th>XRPL</th>
+              <th>状態（アプリの記録）</th>
+              <th>給付の根拠</th>
+              <th>台帳の記録</th>
               <th>台帳との一致</th>
             </tr>
           </thead>
@@ -75,18 +100,20 @@ export function AuditorView() {
                     <StateBadge state={a.state} />
                   </td>
                   <td className="small">
-                    Policy v{a.policy_version} / 評価#{a.damage_assessment_id}{' '}
-                    <button onClick={() => setDetail(detail === a.id ? null : a.id)}>詳細</button>
+                    条件 第{a.policy_version}版・被害評価 #{a.damage_assessment_id}{' '}
+                    <button className="link" aria-expanded={detail === a.id} onClick={() => setDetail(detail === a.id ? null : a.id)}>
+                      {detail === a.id ? '閉じる' : '判定を見る'}
+                    </button>
                     {detail === a.id && (
                       <div>
                         {a.decision.checks.map((c) => (
                           <div key={c.name}>
-                            {c.passed ? '✓' : '✗'} {c.name} <span className="muted">({c.detail})</span>
+                            {c.passed ? '✓' : '✗'} {checkLabel(c.name)} <span className="muted">({c.detail})</span>
                           </div>
                         ))}
                         {a.decision.breakdown.map((b) => (
                           <div key={b.label}>
-                            {b.label}: {b.amount}
+                            {breakdownLabel(b.label)}: {b.amount}
                           </div>
                         ))}
                       </div>
@@ -98,11 +125,11 @@ export function AuditorView() {
                     <TxHash hash={a.cancel_tx_hash} label="返還" />
                   </td>
                   <td>
-                    {v === undefined && <button onClick={() => run(a.id)}>突合</button>}
+                    {v === undefined && <button onClick={() => run(a.id)}>照合</button>}
                     {v && (
                       <span className={v.consistent ? 'ok' : v.consistent === false ? 'error' : 'muted'} title={JSON.stringify(v, null, 2)}>
-                        {v.consistent ? '✓ 一致' : v.consistent === false ? '✗ 不一致' : '確定待ち'}
-                        <div className="muted small">Escrow {v.escrow.exists ? '存在' : 'なし'}</div>
+                        {v.consistent ? '一致' : v.consistent === false ? '不一致' : '確定待ち'}
+                        <div className="muted small">台帳の Escrow {v.escrow.exists ? 'あり' : 'なし'}</div>
                       </span>
                     )}
                   </td>
@@ -111,8 +138,11 @@ export function AuditorView() {
             })}
           </tbody>
         </table>
+        </div>
       </Card>
-      <Card title="監査ログ（追記のみ・個人情報なし）">
+      <details className="panel">
+        <summary>操作ログ（追記のみ・個人情報なし、最新 {logs.data?.length ?? 0} 件）</summary>
+        <div className="scroll">
         <table className="small">
           <tbody>
             {(logs.data ?? []).map((l) => (
@@ -127,7 +157,8 @@ export function AuditorView() {
             ))}
           </tbody>
         </table>
-      </Card>
+        </div>
+      </details>
     </>
   );
 }
