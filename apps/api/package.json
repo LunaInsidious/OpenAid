@@ -1,0 +1,33 @@
+{
+  "name": "@openaid/api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --env-file=../../.env src/server.ts",
+    "start": "tsx --env-file=../../.env src/server.ts",
+    "worker": "tsx --env-file=../../.env src/worker.ts",
+    "migrate": "tsx --env-file=../../.env src/db/migrate.ts",
+    "seed": "tsx --env-file=../../.env src/db/seed.ts",
+    "typecheck": "tsc -p .",
+    "test": "vitest run src",
+    "test:e2e": "node --env-file=../../.env node_modules/vitest/vitest.mjs run test/e2e",
+    "jma:archive": "tsx src/jma-archive.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "@openaid/xrpl": "workspace:^",
+    "decimal.js": "^10.6.0",
+    "fast-xml-parser": "^5.12.1",
+    "hono": "^5.0.0",
+    "jose": "^6.3.1",
+    "postgres": "^4.3.0",
+    "ripple-keypairs": "^3.1.0",
+    "xrpl": "^5.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,15 @@
+# Declarative XRPL bootstrap for the local sandbox. Applied by `make bootstrap` (idempotent).
+# The token is MOCK RLUSD issued by a local test issuer. It is NOT the official RLUSD.
+version: 1
+network: local
+ws_url: ws://localhost:6006
+token:
+  currency: "524C555344000000000000000000000000000000" # "RLUSD"
+  display_name: Mock RLUSD
+  issuer: issuer
+accounts:
+  issuer:   { role: issuer,   xrp: "200" }
+  operator: { role: operator, xrp: "5000" } # pays EscrowFinish/Cancel fees, activates beneficiary wallets
+  donor_city:       { role: donor, xrp: "200", token: "100" }
+  donor_prefecture: { role: donor, xrp: "200", token: "100" }
+  donor_nation:     { role: donor, xrp: "200", token: "100" }

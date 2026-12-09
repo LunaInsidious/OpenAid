@@ -1,0 +1,39 @@
+# Whole OpenAid demo in containers:  docker compose up --build   ->  http://localhost:5173
+# Runs on a private standalone XRPL ledger (own Mock RLUSD issuer). Never connects to Mainnet.
+# Uses the same host ports as the dev stack (make up): stop that first (make down).
+# Every start is a fresh demo: xrpld creates a new genesis ledger on start, so the DB and the XRPL state
+# live in tmpfs and are recreated with it (no stale rows pointing at a ledger that no longer exists).
+name: openaid-demo
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: openaid
+      POSTGRES_PASSWORD: openaid-local-only
+      POSTGRES_DB: aid
+    tmpfs: /var/lib/postgresql/data
+    volumes:
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U openaid -d aid"]
+      interval: 2s
+      retries: 30
+
+  xrpld:
+    build: infra/docker/xrpld
+    platform: linux/amd64
+    # The app shares this container's network namespace, so ws://localhost:6006 means the same ledger to
+    # the API, the worker and the browser (which signs its own TrustSet). All published ports live here.
+    ports:
+      - "127.0.0.1:6006:6006" # XRPL websocket
+      - "127.0.0.1:5173:5173" # web UI
+      - "127.0.0.1:8787:8787" # API
+      - "127.0.0.1:8788:8788" # Mock Government
+
+  app:
+    build: .
+    network_mode: service:xrpld
+    depends_on:
+      postgres: { condition: service_healthy }
+      xrpld: { condition: service_started }
+    tmpfs: /app/.local # XRPL test seeds, Mock Government signing key

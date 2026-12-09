@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?><Report xmlns="http://xml.kishou.go.jp/jmaxml1/" xmlns:jmx="http://xml.kishou.go.jp/jmaxml1/">
+  <Control>
+    <Title>指定河川洪水予報</Title>
+    <DateTime>2026-12-06T12:11:02Z</DateTime>
+    <Status>通常</Status>
+    <EditorialOffice>佐賀地方気象台</EditorialOffice>
+    <PublishingOffice>武雄河川事務所 佐賀地方気象台</PublishingOffice>
+  </Control>
+  <Head xmlns="http://xml.kishou.go.jp/jmaxml1/informationBasis1/">
+    <Title>六角川レベル２氾濫注意報解除</Title>
+    <ReportDateTime>2026-12-06T21:10:10+09:00</ReportDateTime>
+    <TargetDateTime>2026-12-06T21:10:10+09:00</TargetDateTime>
+    <EventID>890904000100</EventID>
+    <InfoType>発表</InfoType>
+    <Serial>2</Serial>
+    <InfoKind>指定河川洪水予報</InfoKind>
+    <InfoKindVersion>1.1_1</InfoKindVersion>
+    <Headline>
+      <Text>六角川では、氾濫注意水位を下回る</Text>
+      <Information type="指定河川洪水予報（予報区域）">
+        <Item>
+          <Kind>
+            <Name>レベル２氾濫注意報解除</Name>
+            <Code>10</Code>
+            <Condition>レベル２氾濫注意報解除</Condition>
+          </Kind>
+          <Areas codeType="指定河川洪水予報（予報区域）">
+            <Area>
+              <Name>六角川</Name>
+              <Code>890904000100</Code>
+            </Area>
+          </Areas>
+        </Item>
+      </Information>
+      <Information type="指定河川洪水予報（河川）">
+        <Item>
+          <Kind>
+            <Name>レベル２氾濫注意報解除</Name>
+            <Code>10</Code>
+            <Condition>レベル２氾濫注意報解除</Condition>
+          </Kind>
+          <Areas codeType="河川">
+            <Area>
+              <Name>六角川</Name>
+              <Code>8909040001</Code>
+            </Area>
+            <Area>
+              <Name>武雄川</Name>
+              <Code>8909040120</Code>
+            </Area>
+          </Areas>
+        </Item>
+      </Information>
+      <Information type="指定河川洪水予報（府県予報区等）">
+        <Item>
+          <Kind>
+            <Name>レベル２氾濫注意報解除</Name>
+            <Code>10</Code>
+            <Condition>レベル２氾濫注意報解除</Condition>
+          </Kind>
+          <Areas codeType="気象情報／府県予報区・細分区域等">
+            <Area>
+              <Name>佐賀県</Name>
+              <Code>410000</Code>
+            </Area>
+          </Areas>
+        </Item>
+      </Information>
+    </Headline>
+  </Head>
+  <Body xmlns="http://xml.kishou.go.jp/jmaxml1/body/meteorology1/" xmlns:jmx_eb="http://xml.kishou.go.jp/jmaxml1/elementBasis1/"/>
+</Report>

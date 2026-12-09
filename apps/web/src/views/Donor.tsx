@@ -1,0 +1,371 @@
+import { useEffect, useState } from 'react';
+import { api, fmtAmount, usePoll, type AppConfig } from '../api';
+import { ErrorLine, SplitBar, StateBadge, TxHash } from '../components';
+
+interface Policy {
+  name: string;
+  purpose: string;
+  eligibility: { zones?: string[]; min_damage_score?: number; require_age_over_65?: boolean };
+  grant: { base_amount: string; severity_tiers?: { min_score: number; amount: string }[]; elderly_bonus?: string; repeat_hit_bonus?: string };
+  claim_ttl_seconds: number;
+}
+
+interface DonorSummary {
+  org: { id: string; name: string; xrpl_address: string };
+  contributions: {
+    id: string;
+    programme_id: string;
+    programme_name: string;
+    budget: string;
+    available: string;
+    reserved: string;
+    locked: string;
+    disbursed: string;
+    reverted: string;
+    unclaimed_expired: string;
+    policy_version: number;
+    policy: Policy;
+  }[];
+  ledger: { address: string; balance: string; escrowCount: number; escrowedTotal: string; untrackedCount: number; untrackedTotal: string };
+}
+
+interface Allocation {
+  id: string;
+  donor_org_id: string;
+  beneficiary: string;
+  amount: string;
+  state: string;
+  policy_version: number;
+  destination: string;
+  create_tx_hash: string | null;
+  finish_tx_hash: string | null;
+  cancel_tx_hash: string | null;
+}
+
+const n = Number;
+
+export function DonorView({ config, orgId }: { config: AppConfig; orgId: string }) {
+  const summary = usePoll(() => api<DonorSummary>(`/api/donors/${orgId}`), 2000, [orgId]);
+  const allocations = usePoll(() => api<Allocation[]>('/api/audit/allocations'), 2000, []);
+  const s = summary.data?.org.id === orgId ? summary.data : null;
+  const mine = (allocations.data ?? []).filter((a) => a.donor_org_id === orgId);
+  const unit = config.token.displayName;
+
+  const dbEscrowed = (s?.contributions ?? []).reduce((t, c) => t + n(c.locked) + n(c.unclaimed_expired), 0);
+  const ledgerTracked = s ? n(s.ledger.escrowedTotal) - n(s.ledger.untrackedTotal) : 0;
+  const matches = Math.abs(dbEscrowed - ledgerTracked) < 1e-9;
+  return (
+    <>
+      {s && (
+        <div className="ledger-check panel">
+          <span className={matches ? 'ok' : 'warn'}>{matches ? '台帳と一致' : '台帳と差異あり（処理中の取引を含む可能性）'}</span>
+          <span className="muted small">
+            台帳で拘束中 {fmtAmount(ledgerTracked)} ／ アプリの記録 {fmtAmount(dbEscrowed)} ／ 口座残高 {fmtAmount(s.ledger.balance)} {unit}
+          </span>
+          {s.ledger.untrackedCount > 0 && (
+            <span className="muted small" title="台帳にはあるが、このアプリの記録にない Escrow（テストなど別の経路で作られたもの）">
+              ほかに記録外の Escrow が {s.ledger.untrackedCount} 件（
+              {fmtAmount(s.ledger.untrackedTotal)}）
+            </span>
+          )}
+        </div>
+      )}
+      {s && (
+        <JoinProgramme orgId={orgId} unit={unit} joined={s.contributions.map((c) => c.programme_id)} balance={s.ledger.balance} onJoined={summary.refresh} />
+      )}
+      {s &&
+        s.contributions.map((c) => {
+          const pending = n(c.locked) + n(c.reserved);
+          return (
+            <section key={c.id} className="panel">
+              <h2>{c.programme_name}</h2>
+              <div className="row-line">
+                <span>
+                  拠出額 <strong>{fmtAmount(c.budget)}</strong> {unit}
+                </span>
+                <AddBudget orgId={orgId} contributionId={c.id} unit={unit} onAdded={summary.refresh} />
+              </div>
+              <SplitBar
+                total={n(c.budget)}
+                parts={[
+                  { label: '給付済み', value: n(c.disbursed), tone: 'done' },
+                  { label: '拘束中（受け取り待ち）', value: pending, tone: 'go' },
+                  { label: '返還処理中', value: n(c.unclaimed_expired), tone: 'bad' },
+                  { label: '未割当', value: n(c.available), tone: 'idle' },
+                ]}
+              />
+              <p className="muted small">
+                返還済み累計 {fmtAmount(c.reverted)} {unit}
+                （未割当に戻り再利用可）
+              </p>
+              <PolicySummary policy={c.policy} version={c.policy_version} unit={unit} />
+              <PolicyEditor key={`${c.id}-${c.policy_version}`} orgId={orgId} contributionId={c.id} policy={c.policy} onSaved={summary.refresh} />
+            </section>
+          );
+        })}
+      <section className="panel">
+        <h2>給付先（{mine.length}件）</h2>
+        {mine.length === 0 ? (
+          <p className="muted">まだありません</p>
+        ) : (
+          <div className="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>受給者（仮名）</th>
+                  <th>受け取り口座</th>
+                  <th className="num">金額</th>
+                  <th>状態</th>
+                  <th>条件</th>
+                  <th>台帳の記録</th>
+                </tr>
+              </thead>
+              <tbody>
+                {mine.map((a) => (
+                  <tr key={a.id}>
+                    <td>
+                      <code>{a.beneficiary}</code>
+                    </td>
+                    <td className="small">
+                      <code>{a.destination.slice(0, 12)}…</code>
+                    </td>
+                    <td className="num">{fmtAmount(a.amount)}</td>
+                    <td>
+                      <StateBadge state={a.state} />
+                    </td>
+                    <td>v{a.policy_version}</td>
+                    <td className="small">
+                      <TxHash hash={a.create_tx_hash} label="拘束" />
+                      <TxHash hash={a.finish_tx_hash} label="給付" />
+                      <TxHash hash={a.cancel_tx_hash} label="返還" />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+      <ErrorLine error={summary.error} />
+    </>
+  );
+}
+
+function PolicySummary({ policy: p, version, unit }: { policy: Policy; version: number; unit: string }) {
+  const who = [
+    p.eligibility.zones ? `地区 ${p.eligibility.zones.join('・')} に住む人` : 'すべての被災地区の人',
+    p.eligibility.min_damage_score !== undefined && `地区の被害スコアが ${p.eligibility.min_damage_score} 以上`,
+    p.eligibility.require_age_over_65 && '65歳以上',
+  ].filter(Boolean);
+  const tiers = [...(p.grant.severity_tiers ?? [])].sort((a, b) => b.min_score - a.min_score);
+  const ttl = p.claim_ttl_seconds;
+  return (
+    <div className="policy">
+      <h3>
+        給付条件「{p.name}」<span className="muted small">（第{version}版）</span>
+      </h3>
+      <dl>
+        <dt>対象</dt>
+        <dd>{who.join('、')}</dd>
+        <dt>金額</dt>
+        <dd>
+          基本 {fmtAmount(p.grant.base_amount)} {unit}
+          {tiers.map((t) => `、スコア ${t.min_score} 以上なら ${fmtAmount(t.amount)}`).join('')}
+          {p.grant.elderly_bonus && `、65歳以上は +${fmtAmount(p.grant.elderly_bonus)}`}
+          {p.grant.repeat_hit_bonus && `、過去にも被災した地区なら +${fmtAmount(p.grant.repeat_hit_bonus)}`}
+        </dd>
+        <dt>受け取り期限</dt>
+        <dd>
+          {ttl >= 3600 ? `${ttl / 3600}時間` : ttl >= 60 ? `${Math.round(ttl / 60)}分` : `${ttl}秒`}
+          （過ぎると自動で返還）
+        </dd>
+      </dl>
+    </div>
+  );
+}
+
+function PolicyEditor({ orgId, contributionId, policy, onSaved }: { orgId: string; contributionId: string; policy: Policy; onSaved: () => void }) {
+  const [text, setText] = useState(() => JSON.stringify(policy, null, 2));
+  const [error, setError] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  useEffect(() => setText(JSON.stringify(policy, null, 2)), [policy]);
+  const save = async () => {
+    setError(null);
+    setMsg(null);
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      const r = await api<{ version: number }>(`/api/contributions/${contributionId}/policy`, { method: 'PUT', org: orgId, body: parsed });
+      setMsg(`第${r.version}版として保存しました。すでに割り当てた分は、決めたときの条件のままです。`);
+      onSaved();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+  return (
+    <details className="editor">
+      <summary>条件を変更する（JSON）</summary>
+      <textarea id={`policy-${contributionId}`} className="code" rows={14} value={text} onChange={(e) => setText(e.target.value)} />
+      <button className="primary" onClick={save}>
+        新しい版として保存
+      </button>
+      {msg && <p className="ok">{msg}</p>}
+      <ErrorLine error={error} />
+    </details>
+  );
+}
+
+interface Programme {
+  id: string;
+  name: string;
+  disaster_name: string;
+  household_cap: string;
+  closes_at: string;
+  open: boolean;
+}
+
+/** Open programmes this donor has not joined yet, with a form to join one. */
+function JoinProgramme({ orgId, unit, joined, balance, onJoined }: { orgId: string; unit: string; joined: string[]; balance: string; onJoined: () => void }) {
+  const programmes = usePoll(() => api<Programme[]>('/api/programmes'), 10_000, []);
+  const [target, setTarget] = useState<string | null>(null);
+  const candidates = (programmes.data ?? []).filter((p) => p.open && !joined.includes(p.id));
+  if (candidates.length === 0) return null;
+  return (
+    <section className="panel">
+      <h2>参加を募集している支援（{candidates.length}件）</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>支援</th>
+            <th>災害</th>
+            <th className="num">1世帯の上限</th>
+            <th>締め切り</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {candidates.map((p) => (
+            <tr key={p.id}>
+              <td>{p.name}</td>
+              <td>{p.disaster_name}</td>
+              <td className="num">{fmtAmount(p.household_cap)}</td>
+              <td>{new Date(p.closes_at).toLocaleDateString('ja-JP')}</td>
+              <td>
+                <button aria-expanded={target === p.id} onClick={() => setTarget(target === p.id ? null : p.id)}>
+                  {target === p.id ? '閉じる' : '参加する'}
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {target && (
+        <JoinForm
+          key={target}
+          orgId={orgId}
+          unit={unit}
+          balance={balance}
+          programme={candidates.find((p) => p.id === target)!}
+          onJoined={() => {
+            setTarget(null);
+            onJoined();
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+function JoinForm({ orgId, unit, balance, programme, onJoined }: { orgId: string; unit: string; balance: string; programme: Programme; onJoined: () => void }) {
+  const [f, setF] = useState({ budget: '', name: '', purpose: '', minScore: '0.5', base: '', elderly: '', ttlMinutes: '60' });
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const policy: Policy = {
+        name: f.name,
+        purpose: f.purpose,
+        eligibility: { min_damage_score: Number(f.minScore) },
+        grant: { base_amount: f.base, ...(f.elderly ? { elderly_bonus: f.elderly } : {}) },
+        claim_ttl_seconds: Math.round(Number(f.ttlMinutes) * 60),
+      };
+      await api('/api/contributions', { method: 'POST', org: orgId, body: { programmeId: programme.id, budget: f.budget, policy } });
+      onJoined();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="form">
+      <h3>「{programme.name}」に参加</h3>
+      <div className="form-grid">
+        <label>
+          拠出額（{unit}）
+          <input inputMode="decimal" value={f.budget} onChange={set('budget')} placeholder="0.2" />
+          <small className="muted">
+            口座残高 {fmtAmount(balance)}
+            。ほかの支援で使う予定の分を除いた額まで
+          </small>
+        </label>
+        <label>
+          給付の名前
+          <input value={f.name} onChange={set('name')} placeholder="〇〇 見舞金" />
+        </label>
+        <label>
+          使い道
+          <input value={f.purpose} onChange={set('purpose')} placeholder="当面の生活費" />
+        </label>
+        <label>
+          対象：地区の被害スコア
+          <input inputMode="decimal" value={f.minScore} onChange={set('minScore')} />
+          <small className="muted">0〜1。この値以上の地区の住民が対象</small>
+        </label>
+        <label>
+          1人あたりの額（{unit}）
+          <input inputMode="decimal" value={f.base} onChange={set('base')} placeholder="0.01" />
+        </label>
+        <label>
+          65歳以上への加算（任意）
+          <input inputMode="decimal" value={f.elderly} onChange={set('elderly')} />
+        </label>
+        <label>
+          受け取り期限（分）
+          <input inputMode="numeric" value={f.ttlMinutes} onChange={set('ttlMinutes')} />
+          <small className="muted">過ぎると自動で返還</small>
+        </label>
+      </div>
+      <button className="primary" disabled={busy} onClick={submit}>
+        {busy ? '登録中…' : '参加する'}
+      </button>
+      <ErrorLine error={error} />
+    </div>
+  );
+}
+
+function AddBudget({ orgId, contributionId, unit, onAdded }: { orgId: string; contributionId: string; unit: string; onAdded: () => void }) {
+  const [amount, setAmount] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const add = async () => {
+    setError(null);
+    try {
+      await api(`/api/contributions/${contributionId}/budget`, { method: 'POST', org: orgId, body: { amount } });
+      setAmount('');
+      onAdded();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+  return (
+    <span className="inline-form">
+      <input aria-label={`追加で拠出する額（${unit}）`} inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="追加額" />
+      <button disabled={!amount} onClick={add}>
+        追加で拠出
+      </button>
+      <ErrorLine error={error} />
+    </span>
+  );
+}

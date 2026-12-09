@@ -1,0 +1,20 @@
+# Application infrastructure. The XRPL node is managed separately by xrpl-up (see Makefile).
+name: openaid
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: openaid
+      POSTGRES_PASSWORD: openaid-local-only
+      POSTGRES_DB: aid
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U openaid -d aid"]
+      interval: 2s
+      retries: 30
+volumes:
+  pgdata:
