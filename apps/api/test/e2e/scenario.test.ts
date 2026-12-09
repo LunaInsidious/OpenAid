@@ -5,6 +5,7 @@
 import { describe, expect, it, beforeAll } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { Client, Wallet } from 'xrpl';
+import { nodeClientOptions } from '@openaid/xrpl';
 import { sign } from 'ripple-keypairs';
 import { scaled } from '../../src/db/demo-scale.js';
 
@@ -105,7 +106,7 @@ async function trustLine(w: Wallet) {
 
 beforeAll(async () => {
   config = (await api<Config>('/api/config')).body;
-  xrpl = new Client(config.wsUrl);
+  xrpl = new Client(config.wsUrl, nodeClientOptions(config.wsUrl));
   await xrpl.connect();
 }, 30_000);
 

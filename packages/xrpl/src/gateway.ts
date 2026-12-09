@@ -1,5 +1,16 @@
-import { Client, type SubmittableTransaction, type TransactionMetadata, type Wallet } from 'xrpl';
+import https from 'node:https';
+import { Client, type ClientOptions, type SubmittableTransaction, type TransactionMetadata, type Wallet } from 'xrpl';
 import { assertServerNetworkId, assertUrlMatchesNetwork, type NetworkName } from './network.js';
+
+/**
+ * Client options for Node. The websocket library ignores HTTPS_PROXY, so behind a proxy (corporate networks,
+ * sandboxes) hand it Node's own proxy-aware agent. Without a proxy this is the default client.
+ */
+export function nodeClientOptions(wsUrl: string): ClientOptions {
+  // Only TLS endpoints go through the proxy; a plain ws:// URL is the local sandbox.
+  if (!wsUrl.startsWith('wss:') || (!process.env.HTTPS_PROXY && !process.env.https_proxy)) return {};
+  return { agent: new https.Agent({ proxyEnv: process.env } as https.AgentOptions) } as ClientOptions;
+}
 
 export interface SignedTx {
   hash: string;
@@ -27,7 +38,7 @@ export class XrplGateway {
 
   static async connect(network: NetworkName, wsUrl: string): Promise<XrplGateway> {
     assertUrlMatchesNetwork(network, wsUrl);
-    const client = new Client(wsUrl);
+    const client = new Client(wsUrl, nodeClientOptions(wsUrl));
     await client.connect();
     const info = await client.request({ command: 'server_info' });
     assertServerNetworkId(network, info.result.info.network_id);

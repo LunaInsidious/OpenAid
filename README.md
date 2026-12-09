@@ -2,6 +2,8 @@
 
 **Public Money, Private Identity.** 災害支援金を、ドナーごとに分離した XRPL Token Escrow で拘束・給付・返還するプロトタイプ。
 
+提出用の説明文書（前提条件・信頼モデル・脅威モデル・実運用に必要な条件）: [docs/submission-note.md](docs/submission-note.md)
+
 > プロトタイプです。合成データを使います。トークンは、ローカルでは **Mock RLUSD**（ローカルのテスト用発行者が発行したもので、公式 RLUSD ではない）、Testnet では公式のテスト RLUSD です。
 
 ## いちばん簡単な起動（Docker だけ）
