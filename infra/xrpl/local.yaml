@@ -10,6 +10,7 @@ token:
 accounts:
   issuer:   { role: issuer,   xrp: "200" }
   operator: { role: operator, xrp: "5000" } # pays EscrowFinish/Cancel fees, activates beneficiary wallets
+  government: { role: government, xrp: "200" } # Mock Government: issues and deletes eligibility credentials
   donor_city:       { role: donor, xrp: "200", token: "100000" }
   donor_prefecture: { role: donor, xrp: "200", token: "100000" }
   donor_nation:     { role: donor, xrp: "200", token: "100000" }

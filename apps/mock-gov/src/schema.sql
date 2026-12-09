@@ -19,3 +19,13 @@ CREATE TABLE IF NOT EXISTS credential_issuances (
   expires_at  timestamptz NOT NULL,
   revoked_at  timestamptz
 );
+-- XRPL eligibility credentials this government issued to residents' aid wallets (D-16). Deleted on revocation.
+CREATE TABLE IF NOT EXISTS xrpl_credentials (
+  jti          text NOT NULL REFERENCES credential_issuances(jti),
+  address      text NOT NULL,
+  create_hash  text NOT NULL,
+  delete_hash  text,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_at   timestamptz,
+  PRIMARY KEY (jti, address)
+);

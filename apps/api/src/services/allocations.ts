@@ -14,7 +14,6 @@ interface BeneficiaryRow {
   attributes: VerifiedClaims;
   wallet_address: string | null;
   wallet_activated_at: Date | null;
-  xrpl_credential_issued_at: Date | null;
 }
 
 interface ContributionRow {
@@ -38,7 +37,7 @@ export interface ContributionOutcome {
 }
 
 async function loadContext(sql: Sql | Tx, beneficiaryId: string, programmeId: string) {
-  const [b] = await sql<BeneficiaryRow[]>`SELECT id, household_ref, zone_code, attributes, wallet_address, wallet_activated_at, xrpl_credential_issued_at FROM beneficiaries WHERE id = ${beneficiaryId}`;
+  const [b] = await sql<BeneficiaryRow[]>`SELECT id, household_ref, zone_code, attributes, wallet_address, wallet_activated_at FROM beneficiaries WHERE id = ${beneficiaryId}`;
   if (!b) throw new AllocationError('unknown beneficiary');
   const [p] = await sql<{ id: string; disaster_id: string; household_cap: string; open: boolean }[]>`
     SELECT id, disaster_id, household_cap, (now() BETWEEN opens_at AND closes_at) AS open FROM programmes WHERE id = ${programmeId}`;
@@ -82,7 +81,6 @@ export async function apply(sql: Sql, beneficiaryId: string, programmeId: string
     const { b, p, contributions, damage, repeatHit } = await loadContext(tx, beneficiaryId, programmeId);
     if (!p.open) throw new AllocationError('programme is not open');
     if (!b.wallet_address || !b.wallet_activated_at) throw new AllocationError('verified and activated aid wallet required');
-    if (!b.xrpl_credential_issued_at) throw new AllocationError('eligibility credential not yet issued to the aid wallet');
 
     await tx`INSERT INTO household_grants (programme_id, household_ref) VALUES (${programmeId}, ${b.household_ref}) ON CONFLICT DO NOTHING`;
     const [hh] = await tx<{ committed: string }[]>`

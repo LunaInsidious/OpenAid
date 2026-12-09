@@ -7,7 +7,7 @@
  *              and the API stores the blob as 'signed' (D-03). The platform holds no donor key.
  * Restart-safe: a job whose blob was persisted is always settled by hash, never re-sent blindly.
  */
-import { PermanentSubmitError, RIPPLE_EPOCH_OFFSET, buildCredentialCreate, buildEscrowCancel, buildEscrowCreate, buildEscrowFinish, hasCredential, type FinalResult, type SignedTx } from '@openaid/xrpl';
+import { PermanentSubmitError, RIPPLE_EPOCH_OFFSET, buildEscrowCancel, buildEscrowCreate, buildEscrowFinish, hasCredential, type FinalResult, type SignedTx } from '@openaid/xrpl';
 import type { Amount, SubmittableTransaction } from 'xrpl';
 import { decode, type Wallet, xrpToDrops } from 'xrpl';
 import { sql, type Tx } from './db/client.js';
@@ -27,7 +27,7 @@ interface Job {
   allocation_id: string | null;
   beneficiary_id: string | null;
   org_id: string | null;
-  kind: 'escrow_create' | 'escrow_finish' | 'escrow_cancel' | 'activate_wallet' | 'activate_donor' | 'donor_trust_set' | 'test_funds' | 'issue_credential';
+  kind: 'escrow_create' | 'escrow_finish' | 'escrow_cancel' | 'activate_wallet' | 'activate_donor' | 'donor_trust_set' | 'test_funds';
   destination: string | null;
   amount: Amount | null;
   status: 'queued' | 'awaiting_signature' | 'signed' | 'declined' | 'submitted';
@@ -203,16 +203,12 @@ async function buildTx(job: Job): Promise<SubmittableTransaction> {
     const xrp = await rt.gw.activationXrp(1);
     return { TransactionType: 'Payment', Account: signerAddress, Destination: b!.wallet_address, Amount: xrpToDrops(xrp) };
   }
-  if (job.kind === 'issue_credential') {
-    const [b] = await sql<{ wallet_address: string }[]>`SELECT wallet_address FROM beneficiaries WHERE id = ${job.beneficiary_id}`;
-    return buildCredentialCreate({ issuer: signerAddress, subject: b!.wallet_address });
-  }
   const [a] = await sql<{ id: string; amount: string; destination: string; escrow_owner: string; escrow_sequence: number | null; condition: string; fulfillment: string; decision: { claim_ttl_seconds: number } }[]>`
     SELECT id, amount, destination, escrow_owner, escrow_sequence, condition, fulfillment, decision FROM allocations WHERE id = ${job.allocation_id}`;
   if (!a) throw new Error(`job ${job.id}: allocation missing`);
   if (job.kind === 'escrow_create') {
-    // Eligibility evidence must be on the ledger, not only in our DB.
-    if (!(await hasCredential(rt.gw.client, { issuer: rt.state.accounts.operator!.address, subject: a.destination }))) {
+    // The government's eligibility credential must be on the ledger, not only in our DB (revocation deletes it).
+    if (!(await hasCredential(rt.gw.client, { issuer: rt.credentialIssuer, subject: a.destination }))) {
       throw new CredentialMissingError(a.destination);
     }
     return buildEscrowCreate({
@@ -242,17 +238,7 @@ async function applyResult(tx: Tx, job: Job, r: Exclude<FinalResult, { status: '
 
   switch (job.kind) {
     case 'activate_wallet':
-      // The credential's subject must exist on the ledger, so it is issued only once the wallet is funded.
-      if (ok) {
-        await tx`UPDATE beneficiaries SET wallet_activated_at = now() WHERE id = ${job.beneficiary_id}`;
-        await tx`INSERT INTO xrpl_jobs (beneficiary_id, kind, status, signer) VALUES (${job.beneficiary_id}, 'issue_credential', 'queued', 'operator')`;
-      }
-      return;
-    case 'issue_credential':
-      // tecDUPLICATE: the ledger already holds it (e.g. the DB was re-seeded on a test network). Same end state.
-      if (ok || r.code === 'tecDUPLICATE') {
-        await tx`UPDATE beneficiaries SET xrpl_credential_issued_at = now(), xrpl_credential_tx_hash = ${r.hash} WHERE id = ${job.beneficiary_id}`;
-      }
+      if (ok) await tx`UPDATE beneficiaries SET wallet_activated_at = now() WHERE id = ${job.beneficiary_id}`;
       return;
     case 'activate_donor':
       // The trust line needs the funded account, so it is queued only now, signed by the donor itself.

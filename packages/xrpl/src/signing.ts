@@ -116,3 +116,11 @@ export async function signPendingRequests(o: {
   }
   return { signed, declined };
 }
+
+/**
+ * What a resident's aid wallet signs to ask the government for its eligibility credential: binds the wallet to
+ * the government-issued identity credential (jti), so no one else can have a credential issued to that wallet.
+ */
+export function credentialRequestMessage(jti: string, address: string): string {
+  return `OpenAid eligibility credential request\njti:${jti}\naddress:${address}`;
+}

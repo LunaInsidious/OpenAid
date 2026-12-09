@@ -15,7 +15,7 @@ Donors pledge in advance: an amount per programme and their policy. When the coo
 
 | Layer (official) | On the XRP Ledger | Off-chain (OpenAid) |
 |---|---|---|
-| Verified eligibility | A `CredentialCreate` (type `OpenAid/VerifiedResident`, no personal data) to each verified aid wallet. The worker reads it from the validated ledger before every `EscrowCreate` and refuses to sign without it. | Mock Government issues a signed credential (zone, age band, household). A damage oracle scores each zone. A policy engine decides eligibility and amount. |
+| Verified eligibility | The Mock Government's own XRPL account issues a `CredentialCreate` (type `OpenAid/VerifiedResident`, no personal data) to each resident's aid wallet, on proof of its identity credential and the wallet's key, and deletes it on revocation. OpenAid reads it from the validated ledger when a resident applies and before every `EscrowCreate`, and refuses without it. | Mock Government issues a signed credential (zone, age band, household). A damage oracle scores each zone. A policy engine decides eligibility and amount. |
 | Programmable disbursement | `EscrowCreate` per (donor, beneficiary) with a fixed `Destination`, amount and a PREIMAGE-SHA-256 `Condition`. `EscrowFinish` pays exactly that wallet. | Base grant, severity tiers, elderly and repeat-hit top-ups, household cap. |
 | Layered donor flows | Every escrow is owned by the donor's own account, so each donor's money is traceable to each beneficiary on the ledger. Individual gifts are `Payment`s to a donor's account. | Donor policies, versions, priorities. Gift-to-contribution mapping (memo). |
 | Expiry and reversion | `CancelAfter` on every escrow. After it, `EscrowFinish` fails and `EscrowCancel` returns the tokens to the donor. | A worker submits `EscrowCancel` when the validated ledger's close time passes the deadline. |
@@ -26,7 +26,7 @@ Token: the hackathon's Testnet RLUSD (issuer `rpcFL7MzZvGYFCihoUx9nrhhgAp4nSDdvG
 
 | Party | Trusted for | Not trusted for (the ledger enforces it) |
 |---|---|---|
-| Mock Government (identity provider) | The truth of the attributes it signs: residence zone, age band, household. | — |
+| Mock Government (identity provider) | The truth of the attributes it signs: residence zone, age band, household; issuing and deleting the on-ledger eligibility credential. | — |
 | Damage oracle | The zone damage score. Inputs, features, weights and contributions are stored for every assessment and shown to coordinators. | — |
 | Platform operator (API and worker) | Running the policy engine honestly; holding escrow preimages and releasing them on claim; submitting cancels on time. It holds no donor key: it can only ask a donor to sign. | Changing an escrow's destination, amount or deadline after creation; paying a claim after `CancelAfter`; paying the same escrow twice; hiding a created escrow or its result from anyone reading the ledger. |
 | Donors | Funding their account; choosing their own conditions; signing their own escrows (agent or browser). | — |
@@ -53,7 +53,8 @@ What the ledger does **not** guarantee, and we do not claim:
 
 | Threat | Mitigation | Status |
 |---|---|---|
-| False identity | Credential signed by Mock Government (Ed25519 JWT): issuer, audience, expiry and signature verified; revocation checked at session start | Implemented, E2E-tested (tampered and revoked credentials rejected) |
+| False identity | Credential signed by Mock Government (Ed25519 JWT): issuer, audience, expiry and signature verified; revocation checked at session start. Revocation also deletes the on-ledger eligibility credential, which blocks new allocations and escrows | Implemented, E2E-tested (tampered and revoked credentials rejected; revoked resident's application refused) |
+| Operator faking eligibility | The eligibility credential comes from the government's account, issued only on the resident's identity credential and a signature by the wallet's key | Implemented, E2E-tested (a request signed by another key refused) |
 | Claiming with someone else's wallet | Challenge signed by the wallet's key before it is bound | Implemented, E2E-tested |
 | Same household applying twice, or concurrently | Stable per-relying-party household pseudonym; row lock on the household's cap; one live allocation per donor and household (unique index) | Implemented, E2E-tested (concurrent applications total exactly the cap) |
 | Donor budget overrun | Budget row lock; budget may not exceed the donor's ledger balance; gifts add only what the ledger shows delivered | Implemented |
@@ -73,11 +74,10 @@ What the ledger does **not** guarantee, and we do not claim:
 
 ## What would need to be true for a real deployment
 
-1. **Eligibility evidence from the right issuer.** Aid wallets already receive an XRPL Credential, but the operator issues it. The government (or an issuer in a trust registry) should issue it and delete it on revocation. Oracle outputs (hashes) should also be anchored on-chain.
-2. **A real identity provider** (national digital ID via OIDC or verifiable credentials with selective disclosure), a trust registry for issuers, and continuous revocation checks.
-3. **A trained and validated damage model** on real satellite (flood extent, SAR), rainfall and gauge data, with error bounds published per zone.
-4. **An indexer** that follows every relevant account and backfills after downtime, so the database is repaired from the ledger, not only checked against it.
-5. **Real organisation authentication**, donor onboarding checks (KYC/AML), and key management (KMS/HSM) for the operator.
-6. **Key recovery and reserve recovery** for beneficiary wallets (wallet apps, `AccountDelete` after the programme).
-7. **Use restrictions, if required by a donor**, need a different design: paying vetted merchants or contractors directly instead of the beneficiary. A plain RLUSD payment cannot restrict how it is spent.
-8. **Small gifts at scale** stay pooled under an organisation. Making every individual a donor would multiply escrows, owner reserves and keys by the number of givers.
+1. **A real identity provider** (national digital ID via OIDC or verifiable credentials with selective disclosure), a trust registry for issuers, and continuous revocation checks.
+2. **A trained and validated damage model** on real satellite (flood extent, SAR), rainfall and gauge data, with error bounds published per zone.
+3. **An indexer** that follows every relevant account and backfills after downtime, so the database is repaired from the ledger, not only checked against it.
+4. **Real organisation authentication**, donor onboarding checks (KYC/AML), and key management (KMS/HSM) for the operator.
+5. **Key recovery and reserve recovery** for beneficiary wallets (wallet apps, `AccountDelete` after the programme).
+6. **Use restrictions, if required by a donor**, need a different design: paying vetted merchants or contractors directly instead of the beneficiary. A plain RLUSD payment cannot restrict how it is spent.
+7. **Small gifts at scale** stay pooled under an organisation. Making every individual a donor would multiply escrows, owner reserves and keys by the number of givers.

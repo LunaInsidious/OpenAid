@@ -184,8 +184,10 @@ ALTER TABLE xrpl_jobs ADD COLUMN IF NOT EXISTS org_id text REFERENCES organizati
 ALTER TABLE xrpl_jobs ADD COLUMN IF NOT EXISTS destination text;   -- test_funds only
 ALTER TABLE xrpl_jobs ADD COLUMN IF NOT EXISTS amount jsonb;        -- test_funds only: XRPL Amount (drops or token)
 ALTER TABLE xrpl_jobs DROP CONSTRAINT IF EXISTS xrpl_jobs_kind_check;
+-- issue_credential: the operator used to issue eligibility credentials; the Mock Government does now (D-16).
+DELETE FROM xrpl_jobs WHERE kind = 'issue_credential';
 ALTER TABLE xrpl_jobs ADD CONSTRAINT xrpl_jobs_kind_check CHECK (kind IN
-  ('escrow_create','escrow_finish','escrow_cancel','activate_wallet','activate_donor','donor_trust_set','test_funds','issue_credential'));
+  ('escrow_create','escrow_finish','escrow_cancel','activate_wallet','activate_donor','donor_trust_set','test_funds'));
 CREATE UNIQUE INDEX IF NOT EXISTS xrpl_jobs_one_setup_step_per_org
   ON xrpl_jobs (org_id, kind) WHERE kind IN ('activate_donor','donor_trust_set');
 -- Local test faucet: each address gets XRP once (operator) and tokens once (issuer).
@@ -204,12 +206,10 @@ CREATE TABLE IF NOT EXISTS gifts (
 );
 CREATE INDEX IF NOT EXISTS gifts_by_giver ON gifts (giver_address);
 
--- XRPL Credential (CredentialCreate by the operator) attesting that the aid wallet's holder passed identity
--- verification. Allocations require it; the worker re-checks it on the ledger before every EscrowCreate.
-ALTER TABLE beneficiaries ADD COLUMN IF NOT EXISTS xrpl_credential_issued_at timestamptz;
-ALTER TABLE beneficiaries ADD COLUMN IF NOT EXISTS xrpl_credential_tx_hash text;
-CREATE UNIQUE INDEX IF NOT EXISTS xrpl_jobs_one_credential_per_beneficiary
-  ON xrpl_jobs (beneficiary_id) WHERE kind = 'issue_credential';
+-- Eligibility credentials are issued by the Mock Government and read from the ledger (D-16); nothing kept here.
+ALTER TABLE beneficiaries DROP COLUMN IF EXISTS xrpl_credential_issued_at;
+ALTER TABLE beneficiaries DROP COLUMN IF EXISTS xrpl_credential_tx_hash;
+DROP INDEX IF EXISTS xrpl_jobs_one_credential_per_beneficiary;
 
 -- Donor-held keys (D-03). The platform never stores a donor's key. A donor's transaction waits as a signing
 -- request (unsigned_tx) until the donor returns the signed blob ('signed'; the worker then submits it) or

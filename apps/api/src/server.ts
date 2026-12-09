@@ -16,6 +16,7 @@ import { IdentityError, beneficiaryForToken, bindWallet, createSession, issueWal
 import { donorLedgerView, reconcileAllocation } from './services/ledger.js';
 import { contributionSummaries, registerDonor } from './services/donors.js';
 import { GIFT_MEMO_TYPE, GiftError, giftTargets, giftsOf, recordGift } from './services/gifts.js';
+import { hasCredential } from '@openaid/xrpl';
 import { isValidClassicAddress, xrpToDrops } from 'xrpl';
 import { connectXrpl } from './xrpl.js';
 
@@ -38,6 +39,7 @@ app.get('/api/config', (c) =>
     wsUrl: rt.state.wsUrl,
     token: rt.state.token,
     operator: rt.state.accounts.operator?.address,
+    credentialIssuer: rt.credentialIssuer,
     mockGovUrl: requireEnv('MOCKGOV_URL'),
     giftMemoType: GIFT_MEMO_TYPE,
   }),
@@ -59,14 +61,16 @@ app.post('/api/beneficiary/session', async (c) => {
 
 app.get('/api/beneficiary/me', async (c) => {
   const id = await beneficiaryId(c);
-  const [b] = await sql`SELECT id, zone_code, attributes, wallet_address, wallet_verified_at, wallet_activated_at, xrpl_credential_issued_at, xrpl_credential_tx_hash, credential_expires
+  const [b] = await sql`SELECT id, zone_code, attributes, wallet_address, wallet_verified_at, wallet_activated_at, credential_expires
                         FROM beneficiaries WHERE id = ${id}`;
   let trustLine = false;
+  let eligibilityCredential = false;
   if (b!.wallet_activated_at) {
     const lines = await rt.gw.client.request({ command: 'account_lines', account: b!.wallet_address, peer: rt.state.token.issuer, ledger_index: 'validated' });
     trustLine = lines.result.lines.some((l) => l.currency === rt.state.token.currency);
+    eligibilityCredential = await hasEligibilityCredential(b!.wallet_address);
   }
-  return c.json({ ...b, trustLine });
+  return c.json({ ...b, trustLine, eligibilityCredential });
 });
 
 app.post('/api/beneficiary/wallet/challenge', async (c) => c.json(await issueWalletChallenge(sql, await beneficiaryId(c))));
@@ -86,6 +90,9 @@ app.post('/api/beneficiary/apply/:programmeId', async (c) => {
   const lines = await rt.gw.client.request({ command: 'account_lines', account: me.wallet_address, peer: rt.state.token.issuer, ledger_index: 'validated' });
   if (!lines.result.lines.some((l) => l.currency === rt.state.token.currency)) {
     throw new AllocationError(`aid wallet needs a ${rt.state.token.displayName} trust line before allocations can be made`);
+  }
+  if (!(await hasEligibilityCredential(me.wallet_address))) {
+    throw new AllocationError('the government eligibility credential for this aid wallet is not on the ledger (not yet issued, or revoked)');
   }
   return c.json(await apply(sql, id, c.req.param('programmeId')));
 });
@@ -135,6 +142,11 @@ app.get('/api/programmes/:id/households', async (c) =>
     FROM household_grants h JOIN programmes p ON p.id = h.programme_id WHERE h.programme_id = ${c.req.param('id')} ORDER BY h.committed DESC`,
   ),
 );
+
+/** The Mock Government's eligibility credential for this wallet, read from the validated ledger (D-16). */
+function hasEligibilityCredential(address: string) {
+  return hasCredential(rt.gw.client, { issuer: rt.credentialIssuer, subject: address });
+}
 
 /** Prototype authorisation: the acting organisation comes from the portal login (x-demo-org), checked against its roles. */
 async function actingOrg(c: Context, role: 'coordinator' | 'donor') {

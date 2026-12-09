@@ -7,7 +7,8 @@ mkdir -p .local/pids .local/logs
 SERVICES=(mock-gov api worker web donor-city donor-prefecture donor-nation)
 # Each demo donor signs its own transactions with its own agent (D-03). The bootstrap made their test keys;
 # the agents read them, the API and worker do not.
-STATE_FILE="$PWD/$(grep '^XRPL_STATE_FILE=' .env | cut -d= -f2-)"
+# make exports XRPL_STATE_FILE for the chosen NETWORK; fall back to .env when run directly.
+STATE_FILE="${XRPL_STATE_FILE:-$PWD/$(grep '^XRPL_STATE_FILE=' .env | cut -d= -f2-)}"
 agent() { echo "env DONOR_ORG=org-$1 DONOR_ALIAS=donor_$1 DONOR_STATE_FILE=$STATE_FILE pnpm --filter @openaid/api -s donor-agent"; }
 cmd_for() {
   case "$1" in

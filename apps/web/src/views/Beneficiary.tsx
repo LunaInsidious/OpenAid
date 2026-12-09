@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Client, Wallet } from 'xrpl';
 import { sign } from 'ripple-keypairs';
+import { credentialRequestMessage } from '@openaid/xrpl/signing';
 import { api, fmtAmount, usePoll, type AppConfig } from '../api';
 import { Deadline, ErrorLine, Help, TxHash } from '../components';
 import { applyLabel, breakdownLabel, checkLabel, RECIPIENT_STATE } from '../labels';
 
 const SESSION_KEY = 'openaid.session';
+// The government's identity credential, kept for this browser session to ask the government for the on-ledger
+// eligibility credential once the aid wallet exists (D-16).
+const GOV_CREDENTIAL_KEY = 'openaid.govCredential';
 
 interface Me {
   id: string;
@@ -13,7 +17,8 @@ interface Me {
   attributes: { identity_verified: boolean; resident_zone: string; age_over_65: boolean; household_size: number };
   wallet_address: string | null;
   wallet_activated_at: string | null;
-  xrpl_credential_issued_at: string | null;
+  /** The government's eligibility credential for the aid wallet is on the ledger. */
+  eligibilityCredential: boolean;
   credential_expires: string;
   trustLine: boolean;
 }
@@ -91,6 +96,7 @@ export function BeneficiaryView({ config }: { config: AppConfig }) {
   const [token, setToken] = useState<string | null>(() => sessionStorage.getItem(SESSION_KEY));
   const logout = () => {
     sessionStorage.removeItem(SESSION_KEY);
+    sessionStorage.removeItem(GOV_CREDENTIAL_KEY);
     window.location.hash = '';
     setToken(null);
   };
@@ -117,6 +123,7 @@ function Login({ config, onToken }: { config: AppConfig; onToken: (t: string) =>
       if (!body.credential) throw new Error(`住民番号または PIN が違います（${body.error}）`);
       // 2) Present it to OpenAid, which verifies issuer signature, expiry and revocation.
       const s = await api<{ token: string }>('/api/beneficiary/session', { method: 'POST', body: { credential: body.credential } });
+      sessionStorage.setItem(GOV_CREDENTIAL_KEY, body.credential);
       onToken(s.token);
     } catch (err) {
       setError((err as Error).message);
@@ -171,7 +178,7 @@ function Signed({ config, token, onLogout }: { config: AppConfig; token: string;
   }, [sessionLost, onLogout]);
   if (!me.data) return <ErrorLine error={me.error} />;
   const m = me.data;
-  if (!m.trustLine || !m.xrpl_credential_issued_at) return <WalletSetup config={config} token={token} me={m} onChange={me.refresh} onLogout={onLogout} />;
+  if (!m.trustLine || !m.eligibilityCredential) return <WalletSetup config={config} token={token} me={m} onChange={me.refresh} onLogout={onLogout} />;
 
   const rows = allocations.data ?? [];
   const progs = programmes.data ?? [];
@@ -667,9 +674,9 @@ function WalletScreen({ config, me, rows }: { config: AppConfig; me: Me; rows: A
         <dd>{me.wallet_activated_at && date(me.wallet_activated_at)}</dd>
         <dt>
           受給資格
-          <Help>本人確認が済んだことを示す証明（XRPL Credential）を、運営がこの口座あてに台帳へ記録しています。氏名や住所などの個人情報は含みません。給付のたびに、この証明が台帳にあるかを確かめます。</Help>
+          <Help>本人確認が済んだことを示す証明（XRPL Credential）です。市（模擬政府）がこの口座あてに台帳へ記録しました。氏名や住所などの個人情報は含みません。給付のたびに、この証明が台帳にあるかを確かめます。資格が取り消されると、市が台帳から消します。</Help>
         </dt>
-        <dd>{me.xrpl_credential_issued_at ? date(me.xrpl_credential_issued_at) : '未登録'}</dd>
+        <dd>{me.eligibilityCredential ? '登録済み' : '未登録'}</dd>
         <dt>鍵の保管場所</dt>
         <dd>この端末のブラウザ</dd>
       </dl>
@@ -707,6 +714,12 @@ function MyPage({ me, onLogout }: { me: Me; onLogout: () => void }) {
       </button>
     </Screen>
   );
+}
+
+class Relogin extends Error {
+  constructor() {
+    super('受給資格の登録には、もう一度ログインが必要です');
+  }
 }
 
 function WalletSetup({ config, token, me, onChange, onLogout }: { config: AppConfig; token: string; me: Me; onChange: () => void; onLogout: () => void }) {
@@ -772,6 +785,38 @@ function WalletSetup({ config, token, me, onChange, onLogout }: { config: AppCon
     })();
   }, [activated, me.trustLine, stored, config, onChange]);
 
+  // Then ask the government (not OpenAid) to put the eligibility credential on this wallet, proving with the
+  // wallet's key that the wallet is ours. Needs the identity credential from this session's login.
+  const credentialTried = useRef(false);
+  useEffect(() => {
+    if (!activated || me.eligibilityCredential || !stored || credentialTried.current) return;
+    credentialTried.current = true;
+    void (async () => {
+      try {
+        const gov = sessionStorage.getItem(GOV_CREDENTIAL_KEY);
+        if (!gov) throw new Relogin();
+        const { jti } = JSON.parse(atob(gov.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/'))) as { jti: string };
+        const wallet = Wallet.fromSeed(stored);
+        const messageHex = Array.from(new TextEncoder().encode(credentialRequestMessage(jti, wallet.address)), (b) => b.toString(16).padStart(2, '0'))
+          .join('')
+          .toUpperCase();
+        const res = await fetch(`${config.mockGovUrl}/xrpl-credentials`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ credential: gov, address: wallet.address, publicKey: wallet.publicKey, signature: sign(messageHex, wallet.privateKey) }),
+        });
+        const body = (await res.json()) as { error?: string };
+        if (res.status === 401) throw new Relogin();
+        if (!res.ok) throw new Error(`受給資格の登録に失敗しました（${body.error}）`);
+        onChange();
+      } catch (err) {
+        // Retrying cannot help when the identity credential is gone or expired: only a new login can.
+        if (!(err instanceof Relogin)) credentialTried.current = false;
+        setError((err as Error).message);
+      }
+    })();
+  }, [activated, me.eligibilityCredential, stored, config, onChange]);
+
   if (me.wallet_address && !stored) {
     return (
       <Screen title="口座">
@@ -790,7 +835,7 @@ function WalletSetup({ config, token, me, onChange, onLogout }: { config: AppCon
     ['口座を作成', started],
     ['有効化', activated],
     ['受け取りの設定', me.trustLine],
-    ['受給資格の登録', Boolean(me.xrpl_credential_issued_at)],
+    ['受給資格の登録', me.eligibilityCredential],
   ] as const;
   return (
     <Screen title="受け取り口座の開設">

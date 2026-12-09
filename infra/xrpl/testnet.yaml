@@ -11,6 +11,7 @@ token:
   issuer: rpcFL7MzZvGYFCihoUx9nrhhgAp4nSDdvG
 accounts:
   operator: { role: operator, xrp: "90" } # pays EscrowFinish/Cancel fees, activates beneficiary wallets
+  government: { role: government, xrp: "20" } # Mock Government: issues and deletes eligibility credentials
   donor_city:       { role: donor, xrp: "10", trust: true }
   donor_prefecture: { role: donor, xrp: "10", trust: true }
   donor_nation:     { role: donor, xrp: "10", trust: true }

@@ -131,7 +131,7 @@ API と Mock Government は 127.0.0.1 にだけバインドします。ロール
 
 ### 給付（被災者）
 
-4. **被災者**（`/aid`）で `1001-0001`（PIN `1234`）でログインする。初回は「口座を開設する」を押す。ウォレットの生成、署名による所有証明、運営による有効化、Trust Line の署名（ブラウザ内）が自動で続く。鍵はブラウザから出ない。
+4. **被災者**（`/aid`）で `1001-0001`（PIN `1234`）でログインする。初回は「口座を開設する」を押す。ウォレットの生成、署名による所有証明、運営による有効化、Trust Line の署名（ブラウザ内）、模擬政府による受給資格の XRPL Credential の発行が自動で続く。鍵はブラウザから出ない。
 5. ホームか「申請」タブから支援を開き、支援団体ごとの判定と受け取れる額（1 世帯の上限で調整済み）を確認して「申請する」。支援団体ごとに別の EscrowCreate が実行される。
 6. ホームの「まとめて受け取る」か、明細の「受け取る」で EscrowFinish が実行され、着金する。明細の「台帳の記録を見る」で台帳上の生データを確認できる（Memo は割当 ID のみで、個人情報は含まない）。「口座」タブの残高は台帳から直接読んでいる。
 7. 期限切れの例：`1002-0001` で申請し、南川市の分だけ受け取る。国の分は受け取り期限が 2 分なので、放置すると Worker が EscrowCancel を実行し、「期限切れ・ドナーに返還」になる。
@@ -175,7 +175,7 @@ make test-e2e   # aid DB を初期化してから、実 rippled に対する Tok
 
 ```
 apps/api        Aid API（Hono）と XRPL Worker（唯一の XRPL 書き込み主体）
-apps/mock-gov   模擬政府 ID プロバイダ（独自の resident DB、Ed25519 署名の資格証明）
+apps/mock-gov   模擬政府 ID プロバイダ（独自の resident DB、Ed25519 署名の資格証明、受給資格の XRPL Credential の発行と削除）
 apps/web        React UI
 packages/xrpl   XRPL アダプタ（ネットワークガード、送信と確定判定、Escrow、Crypto-Condition、bootstrap）
 infra/          compose.yaml（Postgres）, xrpl/local.yaml（XRPL の宣言的初期状態）

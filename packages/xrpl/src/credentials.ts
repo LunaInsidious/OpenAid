@@ -1,12 +1,24 @@
-import type { Client, CredentialCreate } from 'xrpl';
+import type { Client, CredentialCreate, CredentialDelete } from 'xrpl';
 import { toHex } from './escrow.js';
 
-/** On-ledger attestation that the subject passed identity verification. No personal data: the type is fixed. */
+/**
+ * On-ledger attestation, issued by the (mock) government, that the subject wallet belongs to a verified resident.
+ * No personal data: the type is fixed.
+ */
 export const ELIGIBILITY_CREDENTIAL_TYPE = 'OpenAid/VerifiedResident';
 
 export function buildCredentialCreate(p: { issuer: string; subject: string; type?: string }): CredentialCreate {
   return {
     TransactionType: 'CredentialCreate',
+    Account: p.issuer,
+    Subject: p.subject,
+    CredentialType: toHex(p.type ?? ELIGIBILITY_CREDENTIAL_TYPE),
+  };
+}
+
+export function buildCredentialDelete(p: { issuer: string; subject: string; type?: string }): CredentialDelete {
+  return {
+    TransactionType: 'CredentialDelete',
     Account: p.issuer,
     Subject: p.subject,
     CredentialType: toHex(p.type ?? ELIGIBILITY_CREDENTIAL_TYPE),

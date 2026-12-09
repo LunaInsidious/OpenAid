@@ -15,7 +15,8 @@ export interface XrplState {
 }
 
 export interface StateAccount {
-  role: 'issuer' | 'operator' | 'donor';
+  /** government: the (mock) government's account, issuer of eligibility credentials. */
+  role: 'issuer' | 'operator' | 'donor' | 'government';
   address: string;
   seed: string;
   /** Signed initial token issuance, kept so a re-run can settle it by hash instead of paying twice. */

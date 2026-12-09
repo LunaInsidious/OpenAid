@@ -5,7 +5,7 @@
 import { describe, expect, it, beforeAll } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { Client, Wallet } from 'xrpl';
-import { hasCredential, nodeClientOptions, signPendingRequests, type PendingRequest } from '@openaid/xrpl';
+import { credentialRequestMessage, hasCredential, nodeClientOptions, signPendingRequests, type PendingRequest } from '@openaid/xrpl';
 import { sign } from 'ripple-keypairs';
 import { scaled } from '../../src/db/demo-scale.js';
 
@@ -13,7 +13,7 @@ const API = `http://localhost:${process.env.API_PORT}`;
 const GOV = process.env.MOCKGOV_URL!;
 const PROGRAMME = 'prog-flood-2026';
 
-interface Config { network: string; wsUrl: string; operator: string; token: { currency: string; issuer: string }; giftMemoType: string }
+interface Config { network: string; wsUrl: string; operator: string; credentialIssuer: string; token: { currency: string; issuer: string }; giftMemoType: string }
 let config: Config;
 let xrpl: Client;
 
@@ -51,22 +51,37 @@ async function until<T>(fn: () => Promise<T>, ok: (v: T) => boolean, timeoutMs =
 
 /** Login + dedicated wallet (proved by signature, activated by operator, trust line signed locally). */
 async function onboard(residentNumber: string) {
-  const { body: session } = await api<{ token: string }>('/api/beneficiary/session', { method: 'POST', body: JSON.stringify({ credential: await credentialFor(residentNumber) }) });
+  const govCredential = await credentialFor(residentNumber);
+  const { body: session } = await api<{ token: string }>('/api/beneficiary/session', { method: 'POST', body: JSON.stringify({ credential: govCredential }) });
   const token = session.token;
   const wallet = Wallet.generate();
   const { body: ch } = await api<{ nonce: string; message: string }>('/api/beneficiary/wallet/challenge', { method: 'POST', token });
   const signature = sign(Buffer.from(ch.message, 'utf8').toString('hex').toUpperCase(), wallet.privateKey);
   const bound = await api('/api/beneficiary/wallet', { method: 'POST', token, body: JSON.stringify({ address: wallet.address, publicKey: wallet.publicKey, signature, nonce: ch.nonce }) });
   expect(bound.status, JSON.stringify(bound.body)).toBe(200);
-  await until(() => api('/api/beneficiary/me', { token }), (r) => Boolean(r.body.wallet_activated_at && r.body.xrpl_credential_issued_at));
-  // The eligibility evidence is on the ledger, issued by the operator to this wallet.
-  expect(await hasCredential(xrpl, { issuer: config.operator, subject: wallet.address })).toBe(true);
+  await until(() => api('/api/beneficiary/me', { token }), (r) => Boolean(r.body.wallet_activated_at));
   const trust = await xrpl.submitAndWait(
     { TransactionType: 'TrustSet', Account: wallet.address, LimitAmount: { currency: config.token.currency, issuer: config.token.issuer, value: '100000' } },
     { wallet },
   );
   expect((trust.result.meta as { TransactionResult: string }).TransactionResult).toBe('tesSUCCESS');
-  return { token, wallet };
+  // The government, not OpenAid, puts the eligibility credential on the wallet; the wallet's key proves it is ours.
+  const jti = JSON.parse(Buffer.from(govCredential.split('.')[1]!, 'base64url').toString()).jti as string;
+  const issued = await govCredentialRequest(govCredential, jti, wallet);
+  expect(issued.status, JSON.stringify(issued.body)).toBe(200);
+  expect(await hasCredential(xrpl, { issuer: config.credentialIssuer, subject: wallet.address })).toBe(true);
+  expect((await api('/api/beneficiary/me', { token })).body.eligibilityCredential).toBe(true);
+  return { token, wallet, jti };
+}
+
+async function govCredentialRequest(govCredential: string, jti: string, wallet: Wallet, signer: Wallet = wallet) {
+  const signature = sign(Buffer.from(credentialRequestMessage(jti, wallet.address), 'utf8').toString('hex').toUpperCase(), signer.privateKey);
+  const res = await fetch(`${GOV}/xrpl-credentials`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ credential: govCredential, address: wallet.address, publicKey: signer.publicKey, signature }),
+  });
+  return { status: res.status, body: (await res.json()) as any };
 }
 
 async function tokenBalance(address: string): Promise<number> {
@@ -160,6 +175,21 @@ describe('identity', () => {
     const r = await api('/api/beneficiary/wallet', { method: 'POST', token: session.token, body: JSON.stringify({ address: claimed.address, publicKey: claimed.publicKey, signature, nonce: ch.nonce }) });
     expect(r.status).toBe(401);
   });
+
+  it('revocation deletes the eligibility credential from the ledger, which stops new allocations', async () => {
+    const { token, wallet, jti } = await onboard('9001-0001'); // used by no other test
+    // Another key cannot have the government issue a credential to this wallet.
+    const fresh = await credentialFor('9001-0001');
+    const freshJti = JSON.parse(Buffer.from(fresh.split('.')[1]!, 'base64url').toString()).jti as string;
+    const forged = await govCredentialRequest(fresh, freshJti, wallet, Wallet.generate());
+    expect(forged.status).toBe(401);
+    const revoked = await fetch(`${GOV}/credentials/${jti}/revoke`, { method: 'POST' }).then((r) => r.json() as Promise<any>);
+    expect(revoked.xrplCredentialsDeleted).toEqual([wallet.address]);
+    expect(await hasCredential(xrpl, { issuer: config.credentialIssuer, subject: wallet.address })).toBe(false);
+    const r = await api('/api/beneficiary/apply/' + PROGRAMME, { method: 'POST', token });
+    expect(r.status).toBe(409);
+    expect(r.body.error).toMatch(/eligibility credential/);
+  }, 120_000);
 });
 
 describe('multi-donor flood relief on XRPL', () => {
