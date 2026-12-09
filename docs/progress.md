@@ -24,7 +24,7 @@
 | 個人の寄付: ブラウザで署名した Payment（Memo は拠出 ID のみ）を台帳で確認して拠出額に加える。二重登録で増えない、Memo なし・宛先違いは拒否 | E2E とブラウザ |
 | 個人の寄付だけで予算を持つ団体の Escrow から、被災者に給付される | E2E |
 | **公開 Testnet**（自前の Mock RLUSD 発行者、通貨コード `MockRLUSD`）で同じシナリオが動く | `make up NETWORK=testnet` → `make test-e2e NETWORK=testnet` で 10 件すべて成功（約 4 分 20 秒） |
-| **公式のテスト RLUSD（`rpcFL7…`）** で、個人寄付と新規ドナー登録を含む全シナリオが Testnet で動く | 2026-12-09、`make test-e2e NETWORK=testnet`（各ドナー 1 RLUSD、スケール 0.01）で PoC 2 件・シナリオ 10 件すべて成功（約 5 分 20 秒）。接続先は `wss://testnet.xrpl-labs.com`（作業環境のプロキシが `s.altnet` への TLS を切るため） |
+| **公式のテスト RLUSD（`rpcFL7…`）** で、個人寄付と新規ドナー登録を含む全シナリオが Testnet で動く | 2026-12-09、`make test-e2e NETWORK=testnet`（各ドナー 1 RLUSD、スケール 0.01）で PoC 2 件・シナリオ 10 件すべて成功（約 5 分 20 秒）。XRPL Credential の発行・確認（D-16）を加えた後も再実行して成功。接続先は `wss://testnet.xrpl-labs.com`（作業環境のプロキシが `s.altnet` への TLS を切るため） |
 | 公式のテスト RLUSD 発行者 `rpcFL7…` の Escrow 許可（`allowTrustLineLocking` ON） | `verify-token-escrow-permission.ts testnet rpcFL7…` が `tecINSUFFICIENT_FUNDS`（許可チェックは通過）。D-01 |
 | 被害評価の河川信号に気象庁 指定河川洪水予報の実電文を使う | `jma.test.ts`（警戒レベルの読み取り、窓内の最大値、Name と Code の食い違いの拒否） |
 
