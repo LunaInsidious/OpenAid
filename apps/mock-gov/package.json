@@ -1,0 +1,22 @@
+{
+  "name": "@openaid/mock-gov",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --env-file=../../.env src/server.ts",
+    "start": "tsx --env-file=../../.env src/server.ts",
+    "migrate": "tsx --env-file=../../.env src/migrate.ts",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "hono": "^5.0.0",
+    "jose": "^6.3.1",
+    "postgres": "^4.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}

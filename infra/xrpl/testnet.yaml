@@ -1,0 +1,16 @@
+# Declarative XRPL bootstrap for the PUBLIC Testnet (idempotent). Accounts are funded by the Testnet faucet.
+# Token: the hackathon's Testnet RLUSD (issuer listed in the XRPL Tech Primer deck and on tryrlusd.com/addresses).
+# Its issuer has AllowTrustLineLocking ON (verified; docs/decisions.md D-01), so it can be escrowed.
+# We cannot issue it: donors get test RLUSD from https://tryrlusd.com (100 RLUSD / wallet / 24h).
+version: 1
+network: testnet
+ws_url: wss://s.altnet.rippletest.net:51233
+token:
+  currency: "524C555344000000000000000000000000000000" # "RLUSD"
+  display_name: RLUSD (Testnet)
+  issuer: rpcFL7MzZvGYFCihoUx9nrhhgAp4nSDdvG
+accounts:
+  operator: { role: operator, xrp: "90" } # pays EscrowFinish/Cancel fees, activates beneficiary wallets
+  donor_city:       { role: donor, xrp: "10", trust: true }
+  donor_prefecture: { role: donor, xrp: "10", trust: true }
+  donor_nation:     { role: donor, xrp: "10", trust: true }

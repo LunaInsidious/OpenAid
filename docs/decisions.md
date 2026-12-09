@@ -1,0 +1,82 @@
+# 設計判断（暫定）
+
+各項目: 判断 / 理由 / 採用しなかった案 / 見直しの要否
+
+## D-01 Token Escrow の実現性
+- **判断**: Trust Line 型トークン（RLUSD と同じ型）の TokenEscrow を、ローカル rippled 3.4.1 で検証済み。発行者は `asfAllowTrustLineLocking` と `DefaultRipple` を設定する。
+- **確認したこと**: Create（ドナー残高から差し引かれ、Escrow オブジェクトに入る）、第三者による Finish、誤 fulfillment は `tecCRYPTOCONDITION_ERROR`、二重 Finish は `tecNO_TARGET`、期限前 Cancel と期限後 Finish はどちらも `tecNO_PERMISSION`、Cancel でドナーに返還される。
+- Testnet でも TokenEscrow Amendment は有効。
+- **公式 RLUSD での Escrow 可否（2026-12-09 更新）**: 発行者アドレスによって結果が異なる。
+  - **ハッカソン指定の Testnet RLUSD 発行者 `rpcFL7MzZvGYFCihoUx9nrhhgAp4nSDdvG`**（XRPL Tech Primer p.6 に記載）: `allowTrustLineLocking` は **ON**。残高ゼロで EscrowCreate を実際に送信した結果は `tecINSUFFICIENT_FUNDS` だった。つまり許可のチェックは通過しており、Escrow は可能。
+  - 別の Testnet 発行者 `rQhWct2fv4Vc4KRjRgMrxa8xPN9Zx9iLKV`: フラグは OFF で、結果は `tecNO_PERMISSION`。当初はこちらを公式と誤認して「ブロッカー」と判断していた。tryrlusd.com には「XRPL Testnet と Devnet は 2026-11-25 にリセットされ、RLUSD の発行者が新しくなった」と表示されている。`rQhWct…` はリセット前の発行者アドレスで、古い資料に残っていたものと思われる。
+  - Mainnet（`rMxCKbEDwqr76QuheSUMdEGf4B9xJ8m5De`）: XRPScan API で読み取っただけで、Mainnet には接続していない。Flags=0x819A0000 で、フラグは OFF。Mainnet RLUSD はハッカソンの対象外。
+  - 判別の根拠: ローカルでの対照実験で、フラグ OFF なら `tecNO_PERMISSION`、ON なら `tecINSUFFICIENT_FUNDS` になることを確認済み。再現には `packages/xrpl/scripts/verify-token-escrow-permission.ts testnet <issuer>` を使う。
+  - **判断（2026-12-09、ユーザー承認）**: Testnet では公式のテスト RLUSD（`rpcFL7…`）を使う。ローカルは自前の Mock RLUSD のまま。ドナー口座への RLUSD は、tryrlusd.com で受け取ったものを手動で送る。faucet の上限（1 ウォレットにつき 24 時間で 100 RLUSD）に合わせ、デモの金額を 1/100 に縮小した（予算は 20/40/100、世帯上限は 6）。
+- 見直し: 要（Testnet への移行時）
+
+## D-02 Damage Oracle のデータソース
+- **判断**: 河川の信号に、気象庁 防災情報XML の **指定河川洪水予報（実データ）** を使う。PULL 型の長期フィード（`extra_l.xml`、数日分を保持）から `pnpm --filter @openaid/api jma:archive <dir>` で電文を取得し、`apps/api/fixtures/jma/<dir>/` に**原文のまま**保存する。保存済みのファイルは再取得しない（気象庁の PULL 型利用者への要請に従う）。
+- Zone ごとに、災害の発生から期限までの**最大警戒レベル**を 1 つの観測値（`jma_flood_forecast`、peak_level / 5）にする。provenance には電文のファイル名と sha256 を記録する。
+- 警戒レベルは `Kind/Name`（「レベル３…」）と `Kind/Code` の十の位（観測値: 10 = 解除、20/21 = レベル2、30 = レベル3）の両方から読み、食い違えばエラーにする。コード表を推測で埋めないため。
+- デモでは、架空の南川市の Zone を実在の予報区域に対応づけ、2026-12-06 の北部九州の実イベントをリプレイする: MK-01 → 六角川（890904000100、レベル3）、MK-02 → 牛津川（890904000300、レベル2）。MK-03（丘町）は指定河川がないので対応なし。架空の市に実在の自治体名を使わないため、市は架空のまま。
+- 合成データの `river_gauge` は flood-2026 から外した（洪水予報は水位計から作られる情報で、同じ物理量を二重に数えないため）。降雨・衛星・浸水モデル・被害報告は引き続き合成。
+- 採用しなかった案: JRC 統一河川情報システム（行政向けの業務システムで公開 API なし）、JARTIC・FASTALERT（契約ベースと見られ、締切までに利用できない。いずれもページ内容は未確認）。
+- 見直し: 大雨警報（市町村単位）・土砂災害警戒情報の追加、雨量の実データ化、評価結果のハッシュを XRPL に記録。
+
+## D-03 ドナー鍵管理
+- **判断**: ドナーの鍵はローカル専用のテスト鍵で、bootstrap が生成して `.local/xrpl-state.local.json`（gitignore 済み）に保存する。Worker が自動署名する。
+- 採用しなかった案: ドナーごとの承認 UI、HSM/KMS、マルチシグ。
+- 見直し: 要。本番を想定するならドナー側での署名（またはマルチシグ・Regular Key）が必須。
+
+## D-04 世帯上限
+- **判断**: Programme 単位で全ドナー合計に適用する（6）。ドナーの `priority` の順に枠を埋め、超過分は減額する（内訳に「household cap applied」と記録）。`household_grants` 行の `FOR UPDATE` で同時申請を直列化する。同じドナーから同じ世帯への有効な割当は部分 UNIQUE INDEX で 1 件に制限する。
+- 返還（reverted）または失敗した割当は上限枠と予算を解放する。
+- 見直し: ドナー別の上限が必要になったら Policy に追加する。
+
+## D-06 Programme / Contribution
+- **判断**: `Programme`（災害・世帯上限・期間）1 : N `Contribution`（ドナー・予算・Policy のバージョン・優先度）。Phase はまだモデル化していない（請求期限はドナーの Policy で分けている）。
+- 見直し: 要（緊急 / 復旧の Phase）。
+
+## D-07 Policy
+- **判断**: 宣言的な JSON（`eligibility` / `grant` / `claim_ttl_seconds` / `purpose`）。`policy_versions` に追記していき、割当は決定時のバージョンを保持する。評価は純粋関数で、根拠（checks と breakdown）を返す。保存前に静的検証する。
+- 採用しなかった案: 任意コードの実行、汎用ルール DSL（AND/OR のネスト）。
+- 見直し: 条件が増えたら AND/OR を導入する。
+
+## D-08 Escrow の解除条件
+- **判断**: PREIMAGE-SHA-256（DER 形式）。preimage はサーバが割当ごとに生成して DB に保存し、API からは返さない。請求時に Operator アカウントが EscrowFinish を代理送信する（受給者は手数料不要）。宛先は EscrowCreate の時点で固定されるため、第三者が送信しても資金は受給者にしか届かない。
+- 意味: 「運営が請求を承認するまで解除できない」ことを台帳で保証する。資格判定の正しさ自体を台帳が保証するわけではない。
+- 見直し: 受給者に fulfillment を渡し、受給者自身が Finish する方式も可能。
+
+## D-09 本人確認
+- **判断**: 独立した Mock Government（独自の DB とロール）が Ed25519 署名の JWT 資格証明を発行する。主体 ID と世帯 ID は RP ごとの HMAC による仮名（RP 間で名寄せできない）。Aid API は JWKS で署名・発行者・aud・exp を検証し、失効状態も問い合わせる。
+- 採用しなかった案（今回は）: SD-JWT / BBS+ による選択的開示、XRPL DID による発行者鍵の解決。
+- 見直し: 要。属性ごとの選択的開示と、DID による Trust Registry。
+
+## D-10 失効
+- Mock Government の `/credentials/:jti/status` に、セッション作成時に問い合わせる。セッション中の失効は反映しない。
+
+## D-11 支援専用ウォレット
+- **判断**: ブラウザで生成し、seed を localStorage に保存する（プロトタイプ）。所有はチャレンジ署名で証明する。有効化（準備金）は Operator が送付し、額は台帳の準備金設定から算出する。TrustSet は受給者がブラウザで署名する。
+- 見直し: 要。鍵の復旧手段、準備金の回収（AccountDelete）、ウォレットアプリとの連携。
+
+## D-12 予算の確保
+- **判断**: 業務上の予算（DB）とウォレット残高（台帳）を分ける。割当時に `contributions` 行をロックし、有効な割当の合計が予算を超えないことを確認する。資金の実際の拘束は EscrowCreate。
+- 見直し: 予算の合計がウォレット残高を超えないかの検証を追加する。
+
+## XRPL 書き込みの一貫性
+- **判断**: XRPL への書き込みは Worker プロセスだけが行う（advisory lock で単一インスタンス）。API は `xrpl_jobs` に積むだけ（Outbox）。Worker は署名済み blob・hash・LastLedgerSequence を **送信前に** 保存し、その後は hash で確定判定する。LLS を過ぎても台帳になく、その区間の台帳が完全に揃っている場合のみ再署名する。同じ署名者の送信中 tx は 1 件までにして、Sequence の競合を避ける。
+- 期限判定は壁時計ではなく **検証済み台帳の close time** で行う。
+- 見直し: スループットが必要になったら Tickets を使う。
+
+## Indexer
+- **判断**: プロトタイプでは常駐 Indexer を作っていない。代わりに (a) Worker が自分の送った tx を hash で確定させ、(b) 監査画面の突合で DB と台帳（Escrow オブジェクト・Tx 結果）を比較し、(c) ドナー画面で台帳上の Escrow を keylet で照合し、DB に対応のないものを「untracked」として表示する。
+- 見直し: 要（subscribe と account_tx の backfill による Projection）。
+
+## Damage Oracle
+- **判断**: 5 種類のデータソース（河川水位・降水量・SAR・浸水モデル・被害報告）を 0..1 に正規化し、固定重みのロジスティックモデルで統合する（`fusion-logistic-v0`）。欠損したソースは重みを再配分して補正し、信頼度に反映する。2 ソース未満は拒否する。入力 ID・特徴量・寄与度を保存する。
+- **制約**: 入力値は合成データで、重みは手で決めたもの（学習していない）。公式要件の「AI による評価」の最終形ではない。
+- 見直し: 要（実データ: 国土交通省の水位、気象庁の解析雨量、Sentinel-1 SAR など。モデルの学習・評価）。
+
+## 技術スタック
+- TypeScript モノレポ（pnpm）、Hono、postgres.js、jose、xrpl.js 5、React + Vite、Vitest、Postgres 17（compose）、xrpl-up（rippled 3.4.1 standalone）。
+- Damage Oracle は Python ではなく TS で API 内に実装した（モジュラーモノリス。プロトタイプの開発速度を優先）。
