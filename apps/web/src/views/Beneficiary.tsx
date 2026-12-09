@@ -13,6 +13,7 @@ interface Me {
   attributes: { identity_verified: boolean; resident_zone: string; age_over_65: boolean; household_size: number };
   wallet_address: string | null;
   wallet_activated_at: string | null;
+  xrpl_credential_issued_at: string | null;
   credential_expires: string;
   trustLine: boolean;
 }
@@ -170,7 +171,7 @@ function Signed({ config, token, onLogout }: { config: AppConfig; token: string;
   }, [sessionLost, onLogout]);
   if (!me.data) return <ErrorLine error={me.error} />;
   const m = me.data;
-  if (!m.trustLine) return <WalletSetup config={config} token={token} me={m} onChange={me.refresh} onLogout={onLogout} />;
+  if (!m.trustLine || !m.xrpl_credential_issued_at) return <WalletSetup config={config} token={token} me={m} onChange={me.refresh} onLogout={onLogout} />;
 
   const rows = allocations.data ?? [];
   const progs = programmes.data ?? [];
@@ -664,6 +665,11 @@ function WalletScreen({ config, me, rows }: { config: AppConfig; me: Me; rows: A
         </dd>
         <dt>開設日</dt>
         <dd>{me.wallet_activated_at && date(me.wallet_activated_at)}</dd>
+        <dt>
+          受給資格
+          <Help>本人確認が済んだことを示す証明（XRPL Credential）を、運営がこの口座あてに台帳へ記録しています。氏名や住所などの個人情報は含みません。給付のたびに、この証明が台帳にあるかを確かめます。</Help>
+        </dt>
+        <dd>{me.xrpl_credential_issued_at ? date(me.xrpl_credential_issued_at) : '未登録'}</dd>
         <dt>鍵の保管場所</dt>
         <dd>この端末のブラウザ</dd>
       </dl>
@@ -784,6 +790,7 @@ function WalletSetup({ config, token, me, onChange, onLogout }: { config: AppCon
     ['口座を作成', started],
     ['有効化', activated],
     ['受け取りの設定', me.trustLine],
+    ['受給資格の登録', Boolean(me.xrpl_credential_issued_at)],
   ] as const;
   return (
     <Screen title="受け取り口座の開設">

@@ -57,7 +57,7 @@ app.post('/api/beneficiary/session', async (c) => {
 
 app.get('/api/beneficiary/me', async (c) => {
   const id = await beneficiaryId(c);
-  const [b] = await sql`SELECT id, zone_code, attributes, wallet_address, wallet_verified_at, wallet_activated_at, credential_expires
+  const [b] = await sql`SELECT id, zone_code, attributes, wallet_address, wallet_verified_at, wallet_activated_at, xrpl_credential_issued_at, xrpl_credential_tx_hash, credential_expires
                         FROM beneficiaries WHERE id = ${id}`;
   let trustLine = false;
   if (b!.wallet_activated_at) {

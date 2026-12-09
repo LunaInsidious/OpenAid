@@ -5,7 +5,7 @@
 import { describe, expect, it, beforeAll } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { Client, Wallet } from 'xrpl';
-import { nodeClientOptions } from '@openaid/xrpl';
+import { hasCredential, nodeClientOptions } from '@openaid/xrpl';
 import { sign } from 'ripple-keypairs';
 import { scaled } from '../../src/db/demo-scale.js';
 
@@ -13,7 +13,7 @@ const API = `http://localhost:${process.env.API_PORT}`;
 const GOV = process.env.MOCKGOV_URL!;
 const PROGRAMME = 'prog-flood-2026';
 
-interface Config { network: string; wsUrl: string; token: { currency: string; issuer: string }; giftMemoType: string }
+interface Config { network: string; wsUrl: string; operator: string; token: { currency: string; issuer: string }; giftMemoType: string }
 let config: Config;
 let xrpl: Client;
 
@@ -58,7 +58,9 @@ async function onboard(residentNumber: string) {
   const signature = sign(Buffer.from(ch.message, 'utf8').toString('hex').toUpperCase(), wallet.privateKey);
   const bound = await api('/api/beneficiary/wallet', { method: 'POST', token, body: JSON.stringify({ address: wallet.address, publicKey: wallet.publicKey, signature, nonce: ch.nonce }) });
   expect(bound.status, JSON.stringify(bound.body)).toBe(200);
-  await until(() => api('/api/beneficiary/me', { token }), (r) => Boolean(r.body.wallet_activated_at));
+  await until(() => api('/api/beneficiary/me', { token }), (r) => Boolean(r.body.wallet_activated_at && r.body.xrpl_credential_issued_at));
+  // The eligibility evidence is on the ledger, issued by the operator to this wallet.
+  expect(await hasCredential(xrpl, { issuer: config.operator, subject: wallet.address })).toBe(true);
   const trust = await xrpl.submitAndWait(
     { TransactionType: 'TrustSet', Account: wallet.address, LimitAmount: { currency: config.token.currency, issuer: config.token.issuer, value: '100000' } },
     { wallet },

@@ -11,7 +11,7 @@ OpenAid locks each donor's RLUSD in a separate XRPL Token Escrow per beneficiary
 
 | Layer (official) | On the XRP Ledger | Off-chain (OpenAid) |
 |---|---|---|
-| Verified eligibility | — | Mock Government issues a signed credential (zone, age band, household). A damage oracle scores each zone. A policy engine decides eligibility and amount. |
+| Verified eligibility | A `CredentialCreate` (type `OpenAid/VerifiedResident`, no personal data) to each verified aid wallet. The worker reads it from the validated ledger before every `EscrowCreate` and refuses to sign without it. | Mock Government issues a signed credential (zone, age band, household). A damage oracle scores each zone. A policy engine decides eligibility and amount. |
 | Programmable disbursement | `EscrowCreate` per (donor, beneficiary) with a fixed `Destination`, amount and a PREIMAGE-SHA-256 `Condition`. `EscrowFinish` pays exactly that wallet. | Base grant, severity tiers, elderly and repeat-hit top-ups, household cap. |
 | Layered donor flows | Every escrow is owned by the donor's own account, so each donor's money is traceable to each beneficiary on the ledger. Individual gifts are `Payment`s to a donor's account. | Donor policies, versions, priorities. Gift-to-contribution mapping (memo). |
 | Expiry and reversion | `CancelAfter` on every escrow. After it, `EscrowFinish` fails and `EscrowCancel` returns the tokens to the donor. | A worker submits `EscrowCancel` when the validated ledger's close time passes the deadline. |
@@ -69,7 +69,7 @@ What the ledger does **not** guarantee, and we do not claim:
 ## What would need to be true for a real deployment
 
 1. **Donors keep their own keys.** Today the platform signs for donors, so it could move donor funds. Options: donors approve escrows in their own wallet, multisig between donor and auditor, or scoped delegation of `EscrowCreate` only.
-2. **Eligibility evidence on the ledger.** Issue XRPL Credentials to aid wallets and anchor oracle outputs (hashes) on-chain, so the inputs of each decision can be checked without trusting the operator's database.
+2. **Eligibility evidence from the right issuer.** Aid wallets already receive an XRPL Credential, but the operator issues it. The government (or an issuer in a trust registry) should issue it and delete it on revocation. Oracle outputs (hashes) should also be anchored on-chain.
 3. **A real identity provider** (national digital ID via OIDC or verifiable credentials with selective disclosure), a trust registry for issuers, and continuous revocation checks.
 4. **A trained and validated damage model** on real satellite (flood extent, SAR), rainfall and gauge data, with error bounds published per zone.
 5. **An indexer** that follows every relevant account and backfills after downtime, so the database is repaired from the ledger, not only checked against it.

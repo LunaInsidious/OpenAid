@@ -29,6 +29,14 @@
 - 採用しなかった案: ドナーごとの承認 UI、HSM/KMS、マルチシグ。
 - 見直し: 要。本番を想定するならドナー側での署名（またはマルチシグ・Regular Key）が必須。
 
+## D-16 受給資格の XRPL Credential（2026-12-09）
+- **判断**: 受給者の口座が有効化されたら、Operator が `CredentialCreate`（Subject = 受給者の口座、CredentialType = `OpenAid/VerifiedResident`）を送る。中身は固定の文字列だけで、個人情報も地区も入れない。Worker は `EscrowCreate` の直前に `ledger_entry` で、Operator が発行した Credential が検証済み台帳にあるかを確かめる。なければ署名せずにジョブを失敗させ、予算と世帯上限の枠を解放する。給付の申請も、Credential の発行が済むまで受け付けない。
+- 受給者の `CredentialAccept` は求めない。受給者に署名を 1 回増やさないため。台帳上の存在だけを確認する。
+- 同じ Credential がすでに台帳にある場合（`tecDUPLICATE`。Testnet で DB を作り直したときなど）は発行済みとして扱う。
+- 効果: 「この口座は本人確認を通った」ことを、運営の DB を見ずに台帳で確かめられる。DB の改ざんで、確認していない口座へ Escrow を作ることもできなくなる（Worker が台帳を見るため）。
+- 制約: 発行者は Operator 自身で、政府の鍵ではない。本人確認そのもの（Mock Government の JWT の検証）はオフチェーンのまま。政府の資格の失効を台帳の Credential に反映していない（`CredentialDelete` を送っていない）。
+- 見直し: 発行者を行政（または Trust Registry に載った発行者）にする。失効時の `CredentialDelete`。`Expiration` の設定。
+
 ## D-15 支援団体の新規登録と個人の寄付（2026-12-10）
 - **判断**: ドナーは種別を持たない。誰でも団体名だけで登録でき、API が鍵を作って DB に保存し、Worker が Operator からの XRP 送付 → 団体の鍵による TrustSet の順に口座を準備する（`xrpl_jobs` の `activate_donor` → `donor_trust_set`）。
 - 個人は 1 人ずつドナーにせず、団体の拠出（Contribution）に寄付する。ドナー × 受給者ごとに Escrow を作る設計なので、個人をドナーにすると Escrow の本数・ドナー側の準備金・鍵の管理が人数分に増えるため。

@@ -59,6 +59,6 @@ export function createdEscrowIndex(meta: TransactionMetadata): string {
   throw new Error('EscrowCreate metadata has no created Escrow node');
 }
 
-function toHex(s: string): string {
+export function toHex(s: string): string {
   return Buffer.from(s, 'utf8').toString('hex').toUpperCase();
 }
