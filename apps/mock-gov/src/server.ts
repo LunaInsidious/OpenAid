@@ -138,8 +138,8 @@ app.post('/credentials/:jti/revoke', async (c) => {
  * behind the municipality's back office.
  */
 app.get('/damage-certificates', async (c) => {
-  const rows = await sql<{ id: string; zone_code: string; level: string | null; issued_at: Date | null; residents: { number: string; name: string }[]; wallets: number }[]>`
-    SELECT h.id, h.zone_code, d.level, d.issued_at,
+  const rows = await sql<{ id: string; zone_code: string; level: string | null; method: string | null; issued_at: Date | null; residents: { number: string; name: string }[]; wallets: number }[]>`
+    SELECT h.id, h.zone_code, d.level, d.method, d.issued_at,
            (SELECT json_agg(json_build_object('number', r.resident_number, 'name', r.full_name) ORDER BY r.resident_number)
               FROM residents r WHERE r.household_id = h.id) AS residents,
            (SELECT count(*)::int FROM xrpl_damage_credentials x WHERE x.household_id = h.id AND x.deleted_at IS NULL) AS wallets
@@ -151,8 +151,8 @@ app.put('/damage-certificates/:householdId', async (c) => {
   const { level } = await c.req.json<{ level?: string }>();
   if (!HOUSE_DAMAGE_LEVELS.includes(level as HouseDamageLevel)) return c.json({ error: `level must be one of ${HOUSE_DAMAGE_LEVELS.join(', ')}` }, 400);
   const householdId = c.req.param('householdId');
-  const rows = await sql`INSERT INTO damage_certificates (household_id, level) SELECT id, ${level!} FROM households WHERE id = ${householdId}
-                         ON CONFLICT (household_id) DO UPDATE SET level = EXCLUDED.level, issued_at = now() RETURNING household_id`;
+  const rows = await sql`INSERT INTO damage_certificates (household_id, level, method) SELECT id, ${level!}, 'survey' FROM households WHERE id = ${householdId}
+                         ON CONFLICT (household_id) DO UPDATE SET level = EXCLUDED.level, method = 'survey', issued_at = now() RETURNING household_id`;
   if (!rows.length) return c.json({ error: 'unknown household' }, 404);
   return c.json({ householdId, level, ...(await syncDamageCredentials(householdId)) });
 });
@@ -162,6 +162,35 @@ app.delete('/damage-certificates/:householdId', async (c) => {
   await sql`DELETE FROM damage_certificates WHERE household_id = ${householdId}`;
   return c.json({ householdId, level: null, ...(await syncDamageCredentials(householdId)) });
 });
+
+/**
+ * Zone judgement (一括判定): where the damage across a zone is evident, one decision certifies every household in it,
+ * so the survey is left for the households that need one. A household's own survey result always takes precedence.
+ */
+app.put('/damage-certificates/zones/:zone', async (c) => {
+  const { level } = await c.req.json<{ level?: string }>();
+  if (!HOUSE_DAMAGE_LEVELS.includes(level as HouseDamageLevel)) return c.json({ error: `level must be one of ${HOUSE_DAMAGE_LEVELS.join(', ')}` }, 400);
+  const zone = c.req.param('zone');
+  const households = await sql<{ id: string }[]>`SELECT id FROM households WHERE zone_code = ${zone} ORDER BY id`;
+  if (!households.length) return c.json({ error: 'unknown zone' }, 404);
+  await sql`INSERT INTO damage_certificates (household_id, level, method) SELECT id, ${level!}, 'zone' FROM households WHERE zone_code = ${zone}
+            ON CONFLICT (household_id) DO UPDATE SET level = EXCLUDED.level, issued_at = now() WHERE damage_certificates.method = 'zone'`;
+  return c.json({ zone, level, households: await syncHouseholds(households.map((h) => h.id)) });
+});
+
+/** Withdraws the zone judgement; households surveyed individually keep their result. */
+app.delete('/damage-certificates/zones/:zone', async (c) => {
+  const zone = c.req.param('zone');
+  const households = await sql<{ id: string }[]>`SELECT id FROM households WHERE zone_code = ${zone} ORDER BY id`;
+  await sql`DELETE FROM damage_certificates d USING households h WHERE h.id = d.household_id AND h.zone_code = ${zone} AND d.method = 'zone'`;
+  return c.json({ zone, level: null, households: await syncHouseholds(households.map((h) => h.id)) });
+});
+
+async function syncHouseholds(ids: string[]) {
+  const out: Record<string, Awaited<ReturnType<typeof syncDamageCredentials>>> = {};
+  for (const id of ids) out[id] = await syncDamageCredentials(id);
+  return out;
+}
 
 /** The household of the resident an identity credential was issued to. */
 async function householdOfJti(jti: string): Promise<string | null> {

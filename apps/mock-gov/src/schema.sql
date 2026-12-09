@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS damage_certificates (
   level         text NOT NULL CHECK (level IN ('total','large_half','medium_half','half','quasi_half')),
   issued_at     timestamptz NOT NULL DEFAULT now()
 );
+-- 'zone': judged for the whole zone at once (一括判定); 'survey': the household's own survey, which a zone judgement never overrides.
+ALTER TABLE damage_certificates ADD COLUMN IF NOT EXISTS method text NOT NULL DEFAULT 'survey' CHECK (method IN ('zone','survey'));
 -- The certificate's credential on each live aid wallet of the household's residents.
 CREATE TABLE IF NOT EXISTS xrpl_damage_credentials (
   address       text NOT NULL,

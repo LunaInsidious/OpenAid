@@ -13,7 +13,7 @@ Donors pledge in advance: an amount per programme and their policy. When the coo
 
 ## Track 2: a fast small grant and a slow large tranche on one rail
 
-The city and the prefecture pay small grants on the zone's damage score, so a resident is paid the day they apply. The national tranche is larger and waits for the municipality's survey of the house: the damage certificate (罹災証明). The Mock Government puts the certificate's level (total, large-half, medium-half, half, quasi-half) on the resident's aid wallet as an XRPL credential. The national policy pays by that level. OpenAid reads the level from the ledger when the resident applies, and the worker checks it again before the national `EscrowCreate`. Both tranches use the same application, escrows, deadlines and reversion.
+The city and the prefecture pay small grants on the zone's damage score, so a resident is paid the day they apply. The national tranche is larger and waits for the municipality's survey of the house: the damage certificate (罹災証明). The Mock Government puts the certificate's level (total, large-half, medium-half, half, quasi-half) on the resident's aid wallet as an XRPL credential. The national policy pays by that level. Where damage is evident across a zone, one decision by the municipality certifies every household in it (zone judgement, 一括判定), so surveys are needed only for the households in doubt; an individual survey result is never overridden. OpenAid reads the level from the ledger when the resident applies, and the worker checks it again before the national `EscrowCreate`. Both tranches use the same application, escrows, deadlines and reversion.
 
 ## What runs where
 

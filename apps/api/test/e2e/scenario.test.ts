@@ -75,6 +75,21 @@ async function onboard(residentNumber: string) {
   return { token, wallet, jti };
 }
 
+async function govGet(path: string) {
+  const res = await fetch(`${GOV}${path}`);
+  return { status: res.status, body: (await res.json()) as any };
+}
+
+/** The municipality's judgement for a whole zone (一括判定); null withdraws it. Individual surveys are kept. */
+async function certifyZone(zone: string, level: string | null) {
+  const res = await fetch(`${GOV}/damage-certificates/zones/${zone}`, {
+    method: level ? 'PUT' : 'DELETE',
+    headers: { 'content-type': 'application/json' },
+    ...(level ? { body: JSON.stringify({ level }) } : {}),
+  });
+  expect(res.status).toBe(200);
+}
+
 /** The municipality's survey result for a household (罹災証明); null withdraws it. Returns once the ledger shows it. */
 async function certify(householdId: string, level: string | null) {
   const res = await fetch(`${GOV}/damage-certificates/${householdId}`, {
@@ -158,6 +173,7 @@ beforeAll(async () => {
 
 // The resident DB is shared with the demo stack: leave no damage certificates behind.
 afterAll(async () => {
+  await certifyZone('MK-02', null);
   for (const household of ['H-1001', 'H-1002', 'H-1003']) await certify(household, null);
 }, 120_000);
 
@@ -294,7 +310,31 @@ describe('multi-donor flood relief on XRPL', () => {
     expect(o['contrib-city']).toMatchObject({ status: 'allocated', amount: scaled('1') });
     expect(o['contrib-prefecture']).toMatchObject({ status: 'allocated', amount: scaled('1.5') });
     expect(o['contrib-nation'].status).toBe('not_eligible');
-  }, 60_000);
+
+    // Zone judgement (一括判定): one decision certifies every household of MK-02, so nobody waits for a survey.
+    await certifyZone('MK-02', 'medium_half');
+    const { body: certs } = await govGet('/damage-certificates');
+    expect(certs.households.find((h: any) => h.id === 'H-2001')).toMatchObject({ level: 'medium_half', method: 'zone' });
+    const { body: again } = await api('/api/beneficiary/apply/' + PROGRAMME, { method: 'POST', token });
+    // medium-half = 1, within the remaining household cap (6 - 2.5).
+    expect(byDonor(again)['contrib-nation']).toMatchObject({ status: 'allocated', amount: scaled('1') });
+  }, 90_000);
+
+  it('keeps an individual survey result when the zone is judged as a whole', async () => {
+    await certify('H-1003', 'half');
+    await certify('H-1002', null); // H-1002 is left to the zone judgement
+    await certifyZone('MK-01', 'total');
+    const { body: certs } = await govGet('/damage-certificates');
+    const byId = Object.fromEntries(certs.households.map((h: any) => [h.id, h]));
+    expect(byId['H-1003']).toMatchObject({ level: 'half', method: 'survey' });
+    expect(byId['H-1001']).toMatchObject({ level: 'large_half', method: 'survey' }); // surveyed in an earlier test
+    expect(byId['H-1002']).toMatchObject({ level: 'total', method: 'zone' });
+    await certifyZone('MK-01', null);
+    const after = Object.fromEntries((await govGet('/damage-certificates')).body.households.map((h: any) => [h.id, h]));
+    expect(after['H-1003']).toMatchObject({ level: 'half', method: 'survey' });
+    expect(after['H-1002'].level).toBeNull();
+    await certify('H-1003', null);
+  }, 120_000);
 
   it('expires an unclaimed escrow and returns the funds to the original donor', async () => {
     // The national donor shortens its claim window: a new policy version (old allocations keep theirs).
