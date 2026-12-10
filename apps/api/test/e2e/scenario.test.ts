@@ -80,6 +80,14 @@ async function govGet(path: string) {
   return { status: res.status, body: (await res.json()) as any };
 }
 
+/** Waits until every allocation of the beneficiary is locked, claims them all and waits until they are paid. */
+async function claimEverything(token: string) {
+  const { body } = await until(() => api<any[]>('/api/beneficiary/allocations', { token }), (r) => r.body.every((a) => ['locked', 'disbursed'].includes(a.state)), 120_000);
+  if (body.length === 0) return; // e.g. the other member of the household was allocated everything
+  await api('/api/beneficiary/claim', { method: 'POST', token, body: '{}' });
+  await until(() => api<any[]>('/api/beneficiary/allocations', { token }), (r) => r.body.every((a) => a.state === 'disbursed'), 120_000);
+}
+
 /** The municipality's judgement for a whole zone (一括判定); null withdraws it. Individual surveys are kept. */
 async function certifyZone(zone: string, level: string | null) {
   const res = await fetch(`${GOV}/damage-certificates/zones/${zone}`, {
@@ -294,7 +302,9 @@ describe('multi-donor flood relief on XRPL', () => {
     // Exactly one allocation per donor for the household, total within the cap.
     expect(all.map((o: any) => o.contributionId).sort()).toEqual(['contrib-city', 'contrib-nation', 'contrib-prefecture']);
     expect(all.reduce((s: number, o: any) => s + Number(o.amount), 0)).toBeCloseTo(Number(scaled('6')), 9);
-  }, 120_000);
+    // Claim, so no escrow of this test reverts while the expiry test watches the national donor's balance.
+    for (const t of [a.token, b.token]) await claimEverything(t);
+  }, 240_000);
 
   it('rejects residents whose zone does not meet any donor condition', async () => {
     const { token } = await onboard('3001-0001'); // MK-03, minor damage
@@ -318,7 +328,8 @@ describe('multi-donor flood relief on XRPL', () => {
     const { body: again } = await api('/api/beneficiary/apply/' + PROGRAMME, { method: 'POST', token });
     // medium-half = 1, within the remaining household cap (6 - 2.5).
     expect(byDonor(again)['contrib-nation']).toMatchObject({ status: 'allocated', amount: scaled('1') });
-  }, 90_000);
+    await claimEverything(token);
+  }, 180_000);
 
   it('keeps an individual survey result when the zone is judged as a whole', async () => {
     await certify('H-1003', 'half');
