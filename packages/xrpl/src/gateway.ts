@@ -12,6 +12,34 @@ export function nodeClientOptions(wsUrl: string): ClientOptions {
   return { agent: new https.Agent({ proxyEnv: process.env } as https.AgentOptions) } as ClientOptions;
 }
 
+/**
+ * xrpl.js reconnects once when a connection drops unexpectedly, but gives up if that attempt fails (node down,
+ * proxy refusing, network blip), and the client then stays disconnected for good. This watchdog reconnects
+ * every `intervalMs` while the client is down. Returns a function that stops it.
+ */
+export function keepConnected(client: Client, opts: { intervalMs?: number; log?: (msg: string) => void } = {}): () => void {
+  const log = opts.log ?? ((m: string) => console.error(m));
+  let attempting = false;
+  let wasDown = false;
+  const timer = setInterval(() => {
+    if (client.isConnected()) {
+      if (wasDown) log('xrpl: reconnected');
+      wasDown = false;
+      return;
+    }
+    if (attempting) return;
+    if (!wasDown) log('xrpl: connection lost; reconnecting');
+    wasDown = true;
+    attempting = true;
+    client
+      .connect()
+      .catch((err: Error) => log(`xrpl: reconnect failed: ${err.message}`))
+      .finally(() => (attempting = false));
+  }, opts.intervalMs ?? 3000);
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
 export interface SignedTx {
   hash: string;
   txBlob: string;
@@ -42,10 +70,26 @@ export class XrplGateway {
     await client.connect();
     const info = await client.request({ command: 'server_info' });
     assertServerNetworkId(network, info.result.info.network_id);
-    return new XrplGateway(client, network);
+    const gw = new XrplGateway(client, network);
+    gw.stopWatchdog = keepConnected(client);
+    // A reconnected server must still be on the expected network.
+    client.on('connected', () => {
+      client
+        .request({ command: 'server_info' })
+        .then((r) => assertServerNetworkId(network, r.result.info.network_id))
+        .catch((err: Error) => {
+          console.error(`xrpl: ${err.message}; disconnecting`);
+          gw.stopWatchdog();
+          void client.disconnect();
+        });
+    });
+    return gw;
   }
 
+  private stopWatchdog: () => void = () => {};
+
   async disconnect(): Promise<void> {
+    this.stopWatchdog();
     await this.client.disconnect();
   }
 

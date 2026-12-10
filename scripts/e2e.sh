@@ -53,5 +53,5 @@ set +m
 for _ in $(seq 1 30); do curl -sf "http://localhost:${API_PORT}/health" >/dev/null && break; sleep 1; done
 curl -sf "http://localhost:${API_PORT}/health" >/dev/null || { echo "e2e API did not start; see .local/logs/e2e-api.log" >&2; exit 1; }
 
-pnpm --filter @openaid/xrpl exec vitest run test/token-escrow.int.test.ts
+pnpm --filter @openaid/xrpl exec vitest run test/token-escrow.int.test.ts test/reconnect.int.test.ts
 pnpm --filter @openaid/api -s test:e2e

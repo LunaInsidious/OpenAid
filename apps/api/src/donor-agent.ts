@@ -9,7 +9,7 @@
  *   OPENAID_API_URL   platform API (default http://localhost:$API_PORT)
  */
 import { readFileSync } from 'node:fs';
-import { nodeClientOptions, signPendingRequests } from '@openaid/xrpl';
+import { keepConnected, nodeClientOptions, signPendingRequests } from '@openaid/xrpl';
 import { Client, Wallet } from 'xrpl';
 
 const need = (k: string) => process.env[k] || (() => { throw new Error(`${k} is required`); })();
@@ -33,6 +33,7 @@ for (let i = 0; !config; i++) {
 }
 const client = new Client(config.wsUrl, nodeClientOptions(config.wsUrl));
 await client.connect();
+keepConnected(client);
 console.log(`donor agent for ${orgId} (${wallet.address}); escrows up to ${maxEscrowAmount}`);
 
 let stopping = false;
