@@ -42,6 +42,6 @@ export async function ingestFloodForecasts(
       : `JMA 指定河川洪水予報 ${areaCode}: no forecast issued in window (${fileCount} messages scanned)`;
     await sql`INSERT INTO zone_observations (disaster_id, zone_code, source, observed_at, payload, provenance)
               VALUES (${opts.disasterId}, ${zoneCode}, 'jma_flood_forecast', ${p?.reportedAt ?? opts.until},
-                      ${sql.json({ peak_level: level, report_count: reportCount })}, ${provenance})`;
+                      ${sql.json({ peak_level: level, report_count: reportCount, area_code: areaCode })}, ${provenance})`;
   }
 }

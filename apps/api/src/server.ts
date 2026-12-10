@@ -7,7 +7,7 @@ import { validatePolicy } from './domain/policy.js';
 import { requireEnv } from './env.js';
 import { AllocationError, apply, claim, previewEligibility } from './services/allocations.js';
 import { runAssessment } from './services/assessments.js';
-import { CITY_ZONES } from './domain/city.js';
+import { CITY_ZONES, ZONE_RIVER_AREAS } from './domain/city.js';
 import { JMA_ARCHIVE_ROOT, loadFloodForecasts } from './services/jma.js';
 import { addBudget, applyPledges, cancelPledge, createDisaster, createProgramme, joinProgramme, setPledge, SetupError } from './services/setup.js';
 import { acceptSignature, declineSigningRequest, SigningError, signingRequests } from './services/signing.js';
@@ -182,7 +182,19 @@ async function ledgerBalance(address: string) {
   return line.balance;
 }
 
-app.get('/api/city/zones', (c) => c.json(CITY_ZONES));
+app.get('/api/city/zones', (c) => c.json(CITY_ZONES.map((z) => ({ ...z, jmaAreaCode: ZONE_RIVER_AREAS[z.code] ?? null }))));
+
+/** River flood forecasts that jma-watch picked up for the city's rivers (D-20), not yet acted on. */
+app.get('/api/flood-alerts', async (c) =>
+  c.json(await sql`SELECT * FROM flood_alerts WHERE disaster_id IS NULL AND dismissed_at IS NULL ORDER BY reported_at DESC, id DESC`),
+);
+
+app.post('/api/flood-alerts/:id/dismiss', async (c) => {
+  const org = await actingOrg(c, 'coordinator');
+  const rows = await sql`UPDATE flood_alerts SET dismissed_at = now() WHERE id = ${c.req.param('id')} AND dismissed_at IS NULL RETURNING id`;
+  if (rows.length) await audit(sql, `org:${org.id}`, 'flood_alert.dismissed', c.req.param('id'));
+  return c.json({ dismissed: rows.length === 1 });
+});
 
 /** Forecast areas present in the JMA archive with the highest level each reached, for linking zones to real rivers. */
 app.get('/api/jma/areas', async (c) => {

@@ -236,3 +236,21 @@ CREATE TABLE IF NOT EXISTS pledges (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS pledges_one_active_per_donor ON pledges (donor_org_id) WHERE cancelled_at IS NULL;
 ALTER TABLE contributions ADD COLUMN IF NOT EXISTS pledge_id text REFERENCES pledges(id);
+
+-- JMA 指定河川洪水予報 picked up from the feed by jma-watch (D-20) for a river linked to a city zone, at 警戒レベル 3
+-- or above. Shown to the coordinator until a disaster is registered from it (disaster_id) or it is dismissed.
+CREATE TABLE IF NOT EXISTS flood_alerts (
+  id            bigserial PRIMARY KEY,
+  area_code     text NOT NULL,
+  area_name     text NOT NULL,
+  zone_codes    text[] NOT NULL,
+  level         int NOT NULL,
+  kind_name     text NOT NULL,
+  reported_at   timestamptz NOT NULL,
+  file          text NOT NULL,
+  sha256        text NOT NULL,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  disaster_id   text REFERENCES disasters(id),
+  dismissed_at  timestamptz,
+  UNIQUE (sha256, area_code)
+);

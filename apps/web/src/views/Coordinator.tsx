@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { NewDisaster, Programmes, type Disaster } from './CoordinatorSetup';
+import { draftFromAlerts, FloodAlerts, NewDisaster, Programmes, type Disaster, type DisasterDraft } from './CoordinatorSetup';
 import { api, fmtAmount, usePoll } from '../api';
 import { Card, ErrorLine, Help } from '../components';
 import { SEVERITY } from '../labels';
@@ -41,6 +41,7 @@ export function CoordinatorView({ orgId }: { orgId: string }) {
   const disasters = usePoll(() => api<Disaster[]>('/api/disasters'), 30_000, []);
   const [picked, setPicked] = useState<string | null>(null);
   const [registering, setRegistering] = useState(false);
+  const [draft, setDraft] = useState<DisasterDraft | undefined>(undefined);
   const donors = usePoll(() => api<{ id: string; name: string }[]>('/api/donors'), 60_000, []);
   const list = disasters.data ?? [];
   const disaster = list.find((d) => d.id === picked) ?? list[0];
@@ -57,13 +58,30 @@ export function CoordinatorView({ orgId }: { orgId: string }) {
             ))}
           </select>
         </label>
-        <button aria-expanded={registering} onClick={() => setRegistering(!registering)}>
+        <button
+          aria-expanded={registering}
+          onClick={() => {
+            setDraft(undefined);
+            setRegistering(!registering);
+          }}
+        >
           {registering ? '閉じる' : '災害を登録'}
         </button>
       </div>
+      {!registering && (
+        <FloodAlerts
+          orgId={orgId}
+          onRegister={(alerts) => {
+            setDraft(draftFromAlerts(alerts));
+            setRegistering(true);
+          }}
+        />
+      )}
       {registering && (
         <NewDisaster
+          key={draft?.alertIds.join(',') ?? 'blank'}
           orgId={orgId}
+          draft={draft}
           onCreated={(id) => {
             setRegistering(false);
             setPicked(id);

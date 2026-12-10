@@ -3,6 +3,7 @@
  * Donor XRPL addresses come from the bootstrap state file.
  */
 import { readState } from '@openaid/xrpl';
+import { ZONE_RIVER_AREAS } from '../domain/city.js';
 import { validatePolicy, type Policy } from '../domain/policy.js';
 import { requirePathEnv } from '../env.js';
 import { runAssessment } from '../services/assessments.js';
@@ -86,7 +87,7 @@ for (const [disasterId, list] of Object.entries(observations)) {
     await ingestFloodForecasts(sql, {
       disasterId,
       archiveDir: new URL('../../fixtures/jma/2026-12-06-kyushu-north', import.meta.url).pathname,
-      zoneAreas: { 'MK-01': '890904000100', 'MK-02': '890904000300' },
+      zoneAreas: ZONE_RIVER_AREAS,
       until: new Date('2026-12-07T00:00:00Z'),
     });
   }

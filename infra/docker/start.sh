@@ -22,6 +22,8 @@ run pnpm --filter @openaid/mock-gov -s start
 sleep 2 # the API fetches the Mock Government's JWKS
 run pnpm --filter @openaid/api -s start
 run pnpm --filter @openaid/api -s worker
+# JMA flood forecasts (D-20): the live feed when the container can reach JMA; otherwise it logs and retries.
+run pnpm --filter @openaid/api -s jma-watch
 # Each demo donor signs its own escrows with its own agent (D-03); the API and worker hold no donor key.
 for d in city prefecture nation; do
   run env DONOR_ORG="org-$d" DONOR_ALIAS="donor_$d" DONOR_STATE_FILE=/app/.local/xrpl-state.local.json pnpm --filter @openaid/api -s donor-agent

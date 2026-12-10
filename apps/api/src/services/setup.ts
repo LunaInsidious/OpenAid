@@ -32,7 +32,7 @@ function nonNegative(v: number | undefined, what: string) {
   if (v !== undefined && !(Number.isFinite(v) && v >= 0)) throw new SetupError(`${what} must be a non-negative number`);
 }
 
-export async function createDisaster(sql: Sql, actor: string, input: { name: string; occurredAt: string; zones: ZoneInput[] }) {
+export async function createDisaster(sql: Sql, actor: string, input: { name: string; occurredAt: string; zones: ZoneInput[]; alertIds?: number[] }) {
   const name = input.name?.trim();
   if (!name) throw new SetupError('name is required');
   const occurredAt = new Date(input.occurredAt);
@@ -65,7 +65,9 @@ export async function createDisaster(sql: Sql, actor: string, input: { name: str
     // The oracle needs two independent sources; a zone with fewer stays unassessed until more data arrives.
     const ready = input.zones.filter((z) => sourceCount(z) >= 2);
     for (const z of ready) await runAssessment(tx, id, z.code, actor);
-    await audit(tx, actor, 'disaster.created', id, { name, zones: input.zones.map((z) => z.code) });
+    // The JMA flood alerts this disaster was registered from (D-20) are closed with it.
+    if (input.alertIds?.length) await tx`UPDATE flood_alerts SET disaster_id = ${id} WHERE id = ANY(${input.alertIds}::bigint[]) AND disaster_id IS NULL`;
+    await audit(tx, actor, 'disaster.created', id, { name, zones: input.zones.map((z) => z.code), alerts: input.alertIds ?? [] });
     return ready.map((z) => z.code);
   });
   return { id, assessed, unassessed: input.zones.map((z) => z.code).filter((c) => !assessed.includes(c)) };

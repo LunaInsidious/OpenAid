@@ -221,3 +221,4 @@ details.editor summary { cursor: pointer; color: var(--accent); }
 .sign-controls label { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; }
 .sign-controls input:not([type='checkbox']) { width: 6em; }
 .sign-controls input[type='checkbox'] { width: auto; margin: 0; }
+.alert-panel { border-left: 4px solid var(--bad); background: var(--bad-bg); }

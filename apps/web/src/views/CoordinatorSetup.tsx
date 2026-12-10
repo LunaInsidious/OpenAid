@@ -33,17 +33,51 @@ interface ZoneRow {
   rainfall: string;
 }
 
+export interface FloodAlert {
+  id: number;
+  area_code: string;
+  area_name: string;
+  zone_codes: string[];
+  level: number;
+  kind_name: string;
+  reported_at: string;
+}
+
+/** What the disaster form starts from when registered from JMA flood alerts (D-20). */
+export interface DisasterDraft {
+  name: string;
+  occurredAt: string;
+  zones: Record<string, string>; // zone code → JMA forecast area code
+  alertIds: number[];
+}
+
+export function draftFromAlerts(alerts: FloodAlert[]): DisasterDraft {
+  const first = alerts.reduce((a, b) => (a.reported_at < b.reported_at ? a : b));
+  const zones: Record<string, string> = {};
+  for (const a of alerts) for (const z of a.zone_codes) zones[z] = a.area_code;
+  const d = new Date(first.reported_at);
+  return {
+    name: `${d.getFullYear()}年${d.getMonth() + 1}月 ${[...new Set(alerts.map((a) => a.area_name))].join('・')} 洪水`,
+    occurredAt: LOCAL_ISO(d),
+    zones,
+    alertIds: alerts.map((a) => a.id),
+  };
+}
+
 const LOCAL_ISO = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 
-export function NewDisaster({ orgId, onCreated }: { orgId: string; onCreated: (id: string) => void }) {
+export function NewDisaster({ orgId, draft, onCreated }: { orgId: string; draft?: DisasterDraft; onCreated: (id: string) => void }) {
   const cityZones = usePoll(() => api<{ code: string; name: string }[]>('/api/city/zones'), 600_000, []);
   const areas = usePoll(() => api<JmaArea[]>('/api/jma/areas'), 600_000, []);
-  const [name, setName] = useState('');
-  const [occurredAt, setOccurredAt] = useState(() => LOCAL_ISO(new Date()));
+  const [name, setName] = useState(draft?.name ?? '');
+  const [occurredAt, setOccurredAt] = useState(() => draft?.occurredAt ?? LOCAL_ISO(new Date()));
   const [rows, setRows] = useState<Record<string, ZoneRow>>({});
+  const fromDraft = (z: { code: string; name: string }): ZoneRow | undefined =>
+    draft?.zones[z.code] ? { ...z, affected: true, jmaAreaCode: draft.zones[z.code]!, fieldReports: '', rainfall: '' } : undefined;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const row = (z: { code: string; name: string }): ZoneRow => rows[z.code] ?? { ...z, affected: false, jmaAreaCode: '', fieldReports: '', rainfall: '' };
+  const row = (z: { code: string; name: string }): ZoneRow =>
+    rows[z.code] ?? fromDraft(z) ?? { ...z, affected: false, jmaAreaCode: '', fieldReports: '', rainfall: '' };
   const update = (z: { code: string; name: string }, patch: Partial<ZoneRow>) => setRows({ ...rows, [z.code]: { ...row(z), ...patch } });
   const sources = (r: ZoneRow) => [r.jmaAreaCode, r.fieldReports, r.rainfall].filter(Boolean).length;
   const affected = (cityZones.data ?? []).map(row).filter((r) => r.affected);
@@ -65,6 +99,7 @@ export function NewDisaster({ orgId, onCreated }: { orgId: string; onCreated: (i
             fieldReportsPer100: num(z.fieldReports),
             rainfallMm24h: num(z.rainfall),
           })),
+          alertIds: draft?.alertIds,
         },
       });
       onCreated(r.id);
@@ -309,5 +344,52 @@ function Households({ programmeId }: { programmeId: string }) {
         ))}
       </tbody>
     </table>
+  );
+}
+
+const LEVEL_NAME: Record<number, string> = { 3: '氾濫警戒情報', 4: '氾濫危険情報', 5: '氾濫発生情報' };
+
+/** JMA 指定河川洪水予報 for the city's rivers, picked up automatically (D-20). */
+export function FloodAlerts({ orgId, onRegister }: { orgId: string; onRegister: (alerts: FloodAlert[]) => void }) {
+  const alerts = usePoll(() => api<FloodAlert[]>('/api/flood-alerts'), 10_000, []);
+  const [error, setError] = useState<string | null>(null);
+  const list = alerts.data ?? [];
+  if (list.length === 0) return null;
+  const dismiss = async (id: number) => {
+    setError(null);
+    try {
+      await api(`/api/flood-alerts/${id}/dismiss`, { method: 'POST', org: orgId });
+      await alerts.refresh();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+  return (
+    <section className="panel alert-panel">
+      <h2>
+        気象庁の洪水予報
+        <Help>気象庁の防災情報 XML を自動で取り込み、南川市の地区に関わる河川で警戒レベル3以上の洪水予報が出たときに表示します。災害を登録すると、地区と河川を入れた状態で登録画面が開きます。</Help>
+      </h2>
+      <ul className="rows static">
+        {list.map((a) => (
+          <li key={a.id}>
+            <strong>
+              {a.area_name} レベル{a.level}
+              {LEVEL_NAME[a.level] ? `（${LEVEL_NAME[a.level]}）` : ''}
+            </strong>{' '}
+            <span className="muted small">
+              {new Date(a.reported_at).toLocaleString('ja-JP')} 発表・関係する地区 {a.zone_codes.join('・')}
+            </span>{' '}
+            <button className="link" onClick={() => void dismiss(a.id)}>
+              見送る
+            </button>
+          </li>
+        ))}
+      </ul>
+      <button className="primary" onClick={() => onRegister(list)}>
+        この情報で災害を登録
+      </button>
+      <ErrorLine error={error ?? alerts.error} />
+    </section>
   );
 }

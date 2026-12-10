@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .local/pids .local/logs
 
-SERVICES=(mock-gov api worker web donor-city donor-prefecture donor-nation)
+SERVICES=(mock-gov api worker jma-watch web donor-city donor-prefecture donor-nation)
 # Each demo donor signs its own transactions with its own agent (D-03). The bootstrap made their test keys;
 # the agents read them, the API and worker do not.
 # make exports XRPL_STATE_FILE for the chosen NETWORK; fall back to .env when run directly.
@@ -16,6 +16,7 @@ cmd_for() {
     mock-gov) echo "pnpm --filter @openaid/mock-gov -s start" ;;
     api)      echo "pnpm --filter @openaid/api -s start" ;;
     worker)   echo "pnpm --filter @openaid/api -s worker" ;;
+    jma-watch) echo "pnpm --filter @openaid/api -s jma-watch" ;;
     web)      echo "pnpm --filter @openaid/web -s dev" ;;
   esac
 }
